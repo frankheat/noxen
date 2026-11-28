@@ -6,12 +6,14 @@ from urllib.parse import urlsplit
 
 from tabulate import tabulate
 
+from noxen.provider_fields import provider_arguments
+
 
 FILTER_CHOICES = {"event": ("intent", "provider"), "direction": ("incoming", "outgoing")}
 
 
 def provider_filter_context(record, *, history=False):
-    arguments = record.get("arguments") or {}
+    arguments = provider_arguments(record, sent=history)
     uri = str(arguments.get("uri") or "")
     authority = str(arguments.get("authority") or "")
     if not authority and uri:
@@ -21,14 +23,13 @@ def provider_filter_context(record, *, history=False):
             pass
     if "@" in authority and authority.split("@", 1)[0].isdigit():
         authority = authority.split("@", 1)[1]
-    legacy_args = (record.get("sentArguments") or arguments) if history else arguments
     result = {
         "event": "provider",
         "class": str(record.get("class") or ""),
         "method": str(record.get("method") or ""),
         "uri": uri,
-        "authority": str(authority),
-        "data": str(legacy_args.get("uri") or ""),
+        "authority": authority,
+        "data": uri,
         "flags": "0" if history else "",
         "category": [],
     }

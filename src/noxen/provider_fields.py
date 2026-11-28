@@ -7,6 +7,14 @@ ARGUMENT_ORDER = (
 )
 
 
+def provider_arguments(record, *, sent=False):
+    """Return the captured request, or the actual request sent when available."""
+    if sent and isinstance(record.get("sentArguments"), dict):
+        return record["sentArguments"]
+    arguments = record.get("arguments")
+    return arguments if isinstance(arguments, dict) else {}
+
+
 def ordered_provider_arguments(arguments):
     result = {}
     keys = [key for key in ARGUMENT_ORDER if key in arguments]

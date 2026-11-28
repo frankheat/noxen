@@ -22,6 +22,42 @@ class PanelControlTests(IsolatedAppTestCase):
     async def asyncSetUp(self):
         asyncio.get_running_loop().slow_callback_duration = 1.0
 
+    async def test_removing_another_filter_keeps_the_edit_open_in_both_tabs(self):
+        app = NoxenApp(project_args_without_device_scan(str(self.settings_path.parent / "filters.noxen")))
+        async with app.run_test(size=(108, 38)) as pilot:
+            for tab, manager in (("intercept", app.filter_manager), ("history", app._history_filter_manager)):
+                with self.subTest(tab=tab):
+                    manager.add("ignore", ["action=FIRST"])
+                    manager.add("ignore", ["action=SECOND"])
+                    app.query_one("#main_tabs").active = f"tab_{tab}"
+                    await pilot.pause()
+                    await pilot.click(f"#btn_{tab}_filters")
+                    await pilot.pause()
+                    modal = app.screen
+                    self.assertIsInstance(modal, FilterModal)
+                    table = modal.query_one("#hfm_filters_table")
+                    title = modal.query_one("#hfm_form_title")
+                    await pilot.click(table, offset=(10, 2))
+                    await pilot.click("#hfm_btn_edit")
+                    field = modal.query_one(f"#hfm_pv_{modal._active_pairs[-1]}", Input)
+                    field.value = "FIRST_DRAFT"
+                    await pilot.click(table, offset=(10, 3))
+                    self.assertTrue(modal.query_one("#hfm_btn_edit").disabled)
+                    await pilot.click("#hfm_btn_remove")
+                    self.assertEqual(str(title.render()), "Edit filter #1")
+                    self.assertTrue(field.is_mounted)
+                    self.assertEqual(field.value, "FIRST_DRAFT")
+                    self.assertEqual([f["rule"] for f in manager.export()], [{"action": "FIRST"}])
+                    await pilot.click("#hfm_btn_add_filter")
+                    self.assertEqual([f["rule"] for f in manager.export()], [{"action": "FIRST_DRAFT"}])
+
+                    await pilot.click(table, offset=(10, 2))
+                    await pilot.click("#hfm_btn_edit")
+                    await pilot.click("#hfm_btn_remove")
+                    self.assertEqual(str(title.render()), "Add filter")
+                    self.assertEqual(manager.export(), [])
+                    await pilot.click("#hfm_btn_close")
+
     async def test_filter_modal_adds_edits_and_copies_a_provider_rule(self):
         app = NoxenApp(project_args_without_device_scan(str(self.settings_path.parent / "filters.noxen")))
         async with app.run_test(size=(100, 36)) as pilot:

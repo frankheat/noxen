@@ -26,6 +26,7 @@ from noxen.intent_mods import (
 )
 from noxen.monitor import missing_default_hooks, signature, validate_hook, validate_profiles
 from noxen.monitor_ui import MonitorPane
+from noxen.provider_fields import provider_arguments
 from noxen.rendering import capture_order_label, entry_to_filter_context
 from noxen.sender import SenderError, compare_sender_runs
 from noxen.sender_capture import prepare_intent_request, prepare_component_request
@@ -421,7 +422,7 @@ class MCPService:
                 if entry.get("provider"):
                     provider = entry["provider"]
                     row.update(event_type="provider", direction=provider.get("direction"),
-                               uri=(provider.get("sentArguments") or provider.get("arguments") or {}).get("uri"))
+                               uri=provider_arguments(provider, sent=True).get("uri"))
                 else:
                     row["event_type"] = "intent"
                 row["capture_order"] = capture_order_label(entry)

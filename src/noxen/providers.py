@@ -7,14 +7,14 @@ from rich.markup import escape
 from noxen.rendering import capture_datetime, capture_order, capture_order_label, format_capture_time, format_detail_timestamp
 from noxen.sender import validate_request
 from noxen.sender_capture import capture_hook_label
-from noxen.provider_fields import ordered_provider_arguments, ordered_provider_request
+from noxen.provider_fields import ordered_provider_arguments, ordered_provider_request, provider_arguments
 
 
 def provider_as_json(entry):
     """Present a capture with Sender request fields and separate response data."""
     record = entry["provider"]
-    original = ordered_provider_arguments(record.get("arguments", {}))
-    arguments = ordered_provider_arguments(record.get("sentArguments", original))
+    original = ordered_provider_arguments(provider_arguments(record))
+    arguments = ordered_provider_arguments(provider_arguments(record, sent=True))
     view = {}
     if hook := capture_hook_label(entry):
         view["hook"] = hook
@@ -130,8 +130,8 @@ def _argument_lines(arguments, row):
 def render_provider(entry):
     record = entry["provider"]
     preview = record.get("cursorPreview")
-    arguments = ordered_provider_arguments(record.get("sentArguments", record.get("arguments", {})))
-    original_arguments = ordered_provider_arguments(record.get("arguments", {}))
+    arguments = ordered_provider_arguments(provider_arguments(record, sent=True))
+    original_arguments = ordered_provider_arguments(provider_arguments(record))
     label_width = max(13, max((cell_len(key) for key in (*arguments, *original_arguments)), default=0))
 
     def row(label, value):
@@ -151,7 +151,7 @@ def render_provider(entry):
         out.append(row("Calling UID", record["callingUid"]))
     out += ["", "[bold]\\[REQUEST][/bold]"]
     out += _argument_lines(arguments, row)
-    if record.get("sentArguments") != record.get("arguments") and "sentArguments" in record:
+    if arguments != original_arguments:
         out += ["", "[bold]\\[ORIGINAL REQUEST][/bold]", *_argument_lines(original_arguments, row)]
     finished_at = record.get("finishedAt")
     if "result" in record or finished_at is not None:
@@ -192,7 +192,8 @@ def render_provider(entry):
 def provider_request(record):
     """Only reconstruct complete, supported Sender calls."""
     method = record["method"]
-    args = dict(record.get("sentArguments", record["arguments"]))
+    arguments = provider_arguments(record, sent=True)
+    args = dict(arguments)
     types = record.get("types", [])
     nulls = record.get("nullArguments", [])
 
@@ -231,7 +232,7 @@ def provider_request(record):
         if method != "query" and query.get("sortOrder") is not None:
             raise ValueError("Sender cannot preserve sortOrder for this provider operation")
         args.update(query)
-    elif "queryArguments" in record.get("sentArguments", record["arguments"]):
+    elif "queryArguments" in arguments:
         args.update(selection=None, selectionArgs=None)
         if method == "query":
             args["sortOrder"] = None

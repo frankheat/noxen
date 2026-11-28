@@ -749,7 +749,9 @@ class FilterModal(ModalScreen):
     def _selection_changed(self):
         for button_id in ("hfm_btn_remove", "hfm_btn_edit", "hfm_btn_copy"):
             for button in self.query(f"#{button_id}"):
-                button.disabled = self._selected_filter_id is None
+                button.disabled = self._selected_filter_id is None or (
+                    button_id == "hfm_btn_edit" and self._editing_id is not None
+                )
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
         if event.data_table.id != "hfm_filters_table":
@@ -774,10 +776,11 @@ class FilterModal(ModalScreen):
         self._commit(draft, draft.toggle(str(self._selected_filter_id)))
 
     def _remove_selected(self):
-        if self._selected_filter_id is None:
+        selected_id = self._selected_filter_id
+        if selected_id is None:
             return
         draft = FilterManager.from_saved(self._fm.export())
-        if self._commit(draft, draft.remove(str(self._selected_filter_id))) and self._editing_id is not None:
+        if self._commit(draft, draft.remove(selected_id)) and self._editing_id == selected_id:
             self._finish_edit()
 
     def _commit(self, draft, message):
@@ -884,10 +887,13 @@ class FilterModal(ModalScreen):
             self._add_pair(key, value)
 
     def _edit_selected(self):
+        if self._editing_id is not None:
+            return
         item = next((f for f in self._fm.export() if f["id"] == self._selected_filter_id), None)
         if item is None:
             return
         self._editing_id = item["id"]
+        self._selection_changed()
         self.query_one("#hfm_sel_type", Select).value = item["type"]
         self.query_one("#hfm_form_title", Label).update(f"Edit filter #{self._editing_id}")
         self.query_one("#hfm_btn_add_filter", Button).label = "Save filter"
@@ -896,6 +902,7 @@ class FilterModal(ModalScreen):
 
     def _finish_edit(self):
         self._editing_id = None
+        self._selection_changed()
         self.query_one("#hfm_form_title", Label).update("Add filter")
         self.query_one("#hfm_btn_add_filter", Button).label = "Add Filter"
         self.query_one("#hfm_btn_cancel", Button).display = False

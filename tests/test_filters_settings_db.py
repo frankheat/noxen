@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from noxen.db import ProjectDB
-from noxen.filters import FilterManager
+from noxen.filters import FilterManager, provider_filter_context
 from noxen.rendering import entry_to_filter_context, payload_to_filter_context
 from noxen.history_columns import parse_history_column_width
 from noxen.rendering import render_intent_detail
@@ -14,20 +14,39 @@ from noxen.settings import DARK_THEME, LIGHT_THEME, load_settings, save_settings
 
 
 class FilterManagerTests(unittest.TestCase):
-    def test_provider_rules_use_captured_uri_and_authority_with_legacy_data_intact(self):
-        manager = FilterManager()
-        manager.add("focus", ["event=provider", "direction=incoming", "method=query",
-                              "authority=demo.notes", "uri=*/original"])
+    def test_provider_rules_use_captured_arguments_in_intercept_and_sent_arguments_in_history(self):
         provider = {"method": "query", "direction": "incoming",
                     "arguments": {"uri": "content://10@demo.notes/original"},
-                    "sentArguments": {"uri": "content://demo.notes/modified"}}
+                    "sentArguments": {"uri": "content://11@demo.other/modified"}}
+        intercept = provider_filter_context(provider)
         history = entry_to_filter_context({"provider": provider})
-        self.assertTrue(manager.is_visible(history))
-        self.assertEqual(history["data"], "content://demo.notes/modified")
-        self.assertFalse(manager.is_visible(payload_to_filter_context({"methodName": "query"})))
-        call = entry_to_filter_context({"provider": {"method": "call", "arguments": {"authority": "demo.notes"}}})
-        self.assertEqual(call["authority"], "demo.notes")
+        for suffix, authority, match, no_match in (
+            ("original", "demo.notes", intercept, history),
+            ("modified", "demo.other", history, intercept),
+        ):
+            with self.subTest(suffix=suffix):
+                manager = FilterManager()
+                manager.add("focus", ["event=provider", "direction=incoming", "method=query",
+                                      f"authority={authority}", f"uri=*/{suffix}", f"data=*/{suffix}"])
+                self.assertTrue(manager.is_visible(match))
+                self.assertFalse(manager.is_visible(no_match))
+                self.assertFalse(manager.is_visible(payload_to_filter_context({"methodName": "query"})))
+
+        call = entry_to_filter_context({"provider": {"method": "call", "arguments": {"authority": "demo.notes"},
+                                                     "sentArguments": {"authority": "10@demo.other"}}})
+        self.assertEqual(call["authority"], "demo.other")
         self.assertEqual(call["uri"], "")
+        self.assertEqual(call["data"], "")
+
+    def test_provider_history_falls_back_for_legacy_records_and_respects_empty_sent_arguments(self):
+        original = {"uri": "content://demo.notes/original"}
+        for fields, expected in (({}, original["uri"]), ({"sentArguments": None}, original["uri"]),
+                                 ({"sentArguments": {}}, ""), ({"sentArguments": {"uri": None}}, "")):
+            with self.subTest(fields=fields):
+                context = entry_to_filter_context({"provider": {"arguments": original, **fields}})
+                self.assertEqual(context["uri"], expected)
+                self.assertEqual(context["data"], expected)
+                self.assertEqual(context["authority"], "demo.notes" if expected else "")
 
     def test_from_saved_preserves_next_id(self):
         manager = FilterManager.from_saved([
