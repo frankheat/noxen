@@ -294,6 +294,7 @@ class RenderingTests(unittest.TestCase):
                 "component": "com.example/.Target",
                 "data": "https://example.test",
                 "mimeType": "application/vnd.example.secure+json",
+                "package": "org.example.destination",
                 "flags": 123,
                 "categories": ["android.intent.category.DEFAULT"],
                 "extras": {"token": {"type": "string", "value": "secret-value"}},
@@ -303,6 +304,7 @@ class RenderingTests(unittest.TestCase):
         self.assertTrue(history_search_matches(entry, "mainactivity"))
         self.assertTrue(history_search_matches(entry, "default"))
         self.assertTrue(history_search_matches(entry, "vnd.example.secure"))
+        self.assertTrue(history_search_matches(entry, "ORG.EXAMPLE.DESTINATION"))
         self.assertTrue(history_search_matches(entry, "token"))
         self.assertTrue(history_search_matches(entry, "secret-value"))
         self.assertFalse(history_search_matches(entry, "missing"))

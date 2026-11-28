@@ -236,6 +236,7 @@ def history_search_text(entry: dict) -> str:
     terms: list[str] = []
     seen: set[str] = set()
     state = {"chars": 0, "nodes": 0, "full": False}
+    intent_fields = ("action", "component", "data", "mimeType", "package", "flags")
 
     def add(value) -> None:
         if state["full"] or value is None or not isinstance(value, (str, int, float, bool)):
@@ -303,7 +304,7 @@ def history_search_text(entry: dict) -> str:
             for error in node.get("errors") or []:
                 add(error)
         elif kind == "intent":
-            for field in ("action", "data", "mimeType", "component", "package", "flags"):
+            for field in intent_fields:
                 add(node.get(field))
             categories = node.get("categories")
             if isinstance(categories, list):
@@ -341,16 +342,10 @@ def history_search_text(entry: dict) -> str:
         info = {}
         add("null")
         add("no Intent object")
-    for value in (
-        entry.get("class"),
-        entry.get("method"),
-        info.get("action"),
-        info.get("component"),
-        info.get("data"),
-        info.get("mimeType"),
-        info.get("flags"),
-    ):
-        add(value)
+    add(entry.get("class"))
+    add(entry.get("method"))
+    for field in intent_fields:
+        add(info.get(field))
 
     categories = info.get("categories")
     if isinstance(categories, list):

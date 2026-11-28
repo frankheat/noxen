@@ -2,21 +2,28 @@
 
 import copy
 import json
-import queue
+from collections import deque
+from threading import Lock
 from uuid import uuid4
 
 from noxen.sender_service import sender_io
 
 
 class ProviderService:
+    INBOX_LIMIT = 512
+    DRAIN_BATCH = 32
+
     def __init__(self, db, changed=None):
         self.db = db
         self.changed = changed
         self.session = None
         self.connection = uuid4().hex
-        self.inbox = queue.Queue(maxsize=512)
-        self.control_inbox = queue.SimpleQueue()
-        self._control_id = None
+        self._receive_lock = Lock()
+        self._accepting_connection = None
+        self.inbox = deque()
+        self.control_inbox = deque()
+        self._control_ids = set()
+        self._cleared_request_ids = set()
         self.lost = 0
         self.enabled = {"outgoing": False, "incoming": False}
         self.hooks = []
@@ -32,7 +39,11 @@ class ProviderService:
     def bind(self, session):
         if session is self.session:
             return
-        self.drain()
+        # Stop admitting events atomically with enqueueing. Keep the old session
+        # and connection ID valid until every accepted event has been consumed.
+        with self._receive_lock:
+            self._accepting_connection = None
+        self.drain(final=True)
         for record in self.records.values():
             if record["state"] in ("held", "forwarded", "modified_forwarded"):
                 record.update(state="unknown", decisionId=None, error="Connection ended before a result was recorded.")
@@ -41,7 +52,8 @@ class ProviderService:
         self.session = session
         self.connection = uuid4().hex
         self.busy = False
-        self._control_id = None
+        self._control_ids.clear()
+        self._cleared_request_ids.clear()
         self.enabled = {"outgoing": False, "incoming": False}
         self.hooks = []
         self.records = {}
@@ -49,28 +61,54 @@ class ProviderService:
         self.version += 1
         if session is not None:
             connection = self.connection
-            session.provider_cb = lambda event: self.receive(connection, event)
+            with self._receive_lock:
+                session.provider_cb = lambda event: self.receive(connection, event)
+                self._accepting_connection = connection
 
     def receive(self, connection, event):
-        if connection != self.connection:
+        id_ = event.get("id")
+        if not isinstance(id_, str):
             return
-        # A held request must remain controllable even if the app floods events.
-        # At most one hold is active and each resolution drains this inbox first.
-        if event.get("decisionId"):
-            self._control_id = event["id"]
-        if event.get("id") == self._control_id:
-            self.control_inbox.put((connection, event))
-            if event.get("noxenEvent") == "provider_result":
-                self._control_id = None
-        else:
-            try:
-                self.inbox.put_nowait((connection, event))
-            except queue.Full:
+        with self._receive_lock:
+            if self._accepting_connection is None or connection != self._accepting_connection:
+                return
+            # Prioritize a held call without overtaking its own earlier events.
+            if event.get("decisionId") and id_ not in self._control_ids:
+                self._control_ids.add(id_)
+                passive = deque()
+                for pending in self.inbox:
+                    if pending[1]["id"] == id_:
+                        self.control_inbox.append(pending)
+                    else:
+                        passive.append(pending)
+                self.inbox = passive
+            if id_ in self._control_ids:
+                self.control_inbox.append((connection, event))
+                if event.get("noxenEvent") == "provider_result":
+                    self._control_ids.discard(id_)
+            elif len(self.inbox) < self.INBOX_LIMIT:
+                self.inbox.append((connection, event))
+            else:
                 self.lost += 1
 
+    def history_cleared(self):
+        """Exclude existing captures and queued requests after History commits its clear."""
+        with self._receive_lock:
+            self._cleared_request_ids.update(self.records)
+            for queue in (self.control_inbox, self.inbox):
+                self._cleared_request_ids.update(
+                    event["id"] for _, event in queue if event.get("noxenEvent") == "provider_request"
+                )
+        self.unsaved.clear()
+        self.error = None
+
     def persist(self, record):
+        self.version += 1
+        if record["id"] in self._cleared_request_ids:
+            return
         key = (self.connection, record["id"])
         history_id = None
+        record_error = None
         try:
             history_id = self.db.save_provider_call(self.connection, record["id"], record)
             self.unsaved.pop(key, None)
@@ -80,30 +118,36 @@ class ProviderService:
             if key in self.unsaved or len(self.unsaved) < 512:
                 self.unsaved[key] = copy.deepcopy(record)
             else:
-                self.lost += 1
-            self.error = f"Provider call could not be saved: {error}"
-        self.version += 1
+                with self._receive_lock:
+                    self.lost += 1
+            record_error = f"Provider call could not be saved: {error}"
+            self.error = record_error
         if self.changed:
-            self.changed(record, self.connection, history_id, self.error)
+            self.changed(record, self.connection, history_id, record_error)
 
-    def drain(self):
-        while not self.control_inbox.empty():
-            self.consume(*self.control_inbox.get())
-        for _ in range(32):
-            if self.inbox.empty():
-                break
-            self.consume(*self.inbox.get())
+    def drain(self, *, final=False):
+        with self._receive_lock:
+            events = list(self.control_inbox)
+            self.control_inbox.clear()
+            count = len(self.inbox) if final else min(self.DRAIN_BATCH, len(self.inbox))
+            events.extend(self.inbox.popleft() for _ in range(count))
+        for item in events:
+            self.consume(*item)
         self.trim()
 
-    def retry_save(self):
+    def retry_save(self, *, final=False):
         saved = False
-        for (connection, id_), record in list(self.unsaved.items())[:32]:
+        pending = list(self.unsaved.items())
+        if not final:
+            pending = pending[:self.DRAIN_BATCH]
+        for (connection, id_), record in pending:
             try:
                 history_id = self.db.save_provider_call(connection, id_, record)
                 if self.changed:
                     self.changed(record, connection, history_id, None)
-            except Exception:
-                return
+            except Exception as error:
+                self.error = f"Provider call could not be saved: {error}"
+                break
             del self.unsaved[connection, id_]
             saved = True
         if saved:
@@ -118,12 +162,15 @@ class ProviderService:
         if event.get("noxenEvent") == "provider_request":
             record = copy.deepcopy(event)
             record["target"] = self.session._config.target_label()
+            self.db.observe_capture_order(record)
             self.records[id_] = record
             if record["state"] == "held":
                 self.held = id_
         else:
             record = self.records.get(id_)
             if record is None:
+                with self._receive_lock:
+                    self.lost += 1
                 return
             if event.get("noxenEvent") == "provider_update":
                 field = "responseDecision" if event.get("phase") == "response" else "requestDecision"
@@ -152,6 +199,7 @@ class ProviderService:
                     break
                 if id_ != self.held and self.records[id_]["state"] in ("returned", "exception", "dropped"):
                     del self.records[id_]
+                    self._cleared_request_ids.discard(id_)
 
     def status(self):
         self.drain()

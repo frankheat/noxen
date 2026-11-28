@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,7 +30,121 @@ def request(id_="provider-1"):
             "time": 10, "captureSequence": 1}
 
 
+def enqueue_queries(session, count):
+    for number in range(count):
+        id_ = f"query-{number}"
+        session.provider_cb(dict(request(id_), state="forwarded", decisionId=None))
+        session.provider_cb({"noxenEvent": "provider_result", "id": id_, "state": "returned",
+                             "time": 20 + number, "result": {"type": "int", "value": number}})
+
+
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_clear_preserves_pending_calls_if_database_clear_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = NoxenApp(SimpleNamespace(project=None, new_project=str(Path(tmp) / "providers"),
+                                           skip_device_scan=True))
+            self.addCleanup(app.db.close)
+            service = app.provider_service
+            session = SimpleNamespace(_config=SimpleNamespace(target_label=lambda: "demo"))
+            service.bind(session)
+            with patch.object(app.db, "save_provider_call", side_effect=sqlite3.OperationalError("busy")):
+                session.provider_cb(request())
+                service.drain()
+            with patch.object(app.db, "clear_intents", side_effect=sqlite3.OperationalError("busy")):
+                app.action_clear_history()
+            self.assertEqual(service.held, "provider-1")
+            self.assertEqual(len(service.unsaved), 1)
+            service.retry_save()
+            self.assertEqual(len(app.db.provider_calls()), 1)
+            self.assertEqual(len(app._all_intents), 1)
+
+    async def test_rebind_persists_all_accepted_events_and_refuses_late_callbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "provider.noxen")
+            db = ProjectDB(path)
+            db.create("provider")
+            try:
+                service = ProviderService(db)
+                config = SimpleNamespace(target_label=lambda: "demo")
+                first, second = SimpleNamespace(_config=config), SimpleNamespace(_config=config)
+                service.bind(first)
+                old_connection = service.connection
+                enqueue_queries(first, 80)
+                original_save = db.save_provider_call
+                def save_and_deliver_late(connection, id_, record):
+                    first.provider_cb(request("late"))
+                    return original_save(connection, id_, record)
+                with patch.object(db, "save_provider_call", side_effect=save_and_deliver_late):
+                    service.bind(second)
+                self.assertEqual(service.lost, 0)
+                self.assertFalse(service.inbox or service.control_inbox)
+                first.provider_cb(request("also late"))
+                second.provider_cb(request("new session"))
+                service.drain()
+                self.assertEqual(service.held, "new session")
+                self.assertNotEqual(service.connection, old_connection)
+                service.bind(None)
+            finally:
+                db.close()
+            reopened = ProjectDB(path)
+            try:
+                rows = reopened.open_existing()
+                original = [row["provider"] for row in rows if row["provider"]["id"].startswith("query-")]
+                self.assertEqual(len(rows), 81)
+                self.assertEqual(len(original), 80)
+                self.assertTrue(all(record["state"] == "returned" for record in original))
+                self.assertEqual({record["id"]: record["result"]["value"] for record in original},
+                                 {f"query-{i}": i for i in range(80)})
+            finally:
+                reopened.close()
+
+    async def test_live_drain_limits_passive_work_and_prioritizes_a_call_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = ProjectDB(str(Path(tmp) / "provider.noxen"))
+            db.create("provider")
+            self.addCleanup(db.close)
+            service = ProviderService(db)
+            session = SimpleNamespace(_config=SimpleNamespace(target_label=lambda: "demo"))
+            service.bind(session)
+            enqueue_queries(session, 40)
+            session.provider_cb(dict(request("priority"), state="forwarded", decisionId=None))
+            session.provider_cb({"noxenEvent": "provider_response", "id": "priority", "state": "held",
+                                 "phase": "response", "decisionId": "priority:response", "time": 11})
+            service.drain()
+            self.assertEqual(service.held, "priority")
+            self.assertEqual(service.records["priority"]["decisionId"], "priority:response")
+            self.assertEqual(len(service.inbox), 80 - service.DRAIN_BATCH)
+            self.assertEqual(service.lost, 0)
+
+    async def test_final_retry_persists_every_buffered_record_after_storage_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = ProjectDB(str(Path(tmp) / "provider.noxen"))
+            db.create("provider")
+            self.addCleanup(db.close)
+            service = ProviderService(db)
+            session = SimpleNamespace(_config=SimpleNamespace(target_label=lambda: "demo"))
+            service.bind(session)
+            enqueue_queries(session, 80)
+            with patch.object(db, "save_provider_call", side_effect=sqlite3.OperationalError("disk full")):
+                service.bind(None)
+                service.retry_save(final=True)
+                self.assertEqual(len(service.unsaved), 80)
+            original_save = db.save_provider_call
+            def save_part_of_batch(connection, id_, record):
+                if id_ == "query-20":
+                    raise sqlite3.OperationalError("write interrupted")
+                return original_save(connection, id_, record)
+            with patch.object(db, "save_provider_call", side_effect=save_part_of_batch):
+                version = service.version
+                service.retry_save(final=True)
+                self.assertEqual(len(service.unsaved), 60)
+                self.assertGreater(service.version, version)
+                self.assertIn("write interrupted", service.error)
+            service.retry_save(final=True)
+            self.assertFalse(service.unsaved)
+            self.assertEqual(len(db._load_all()), 80)
+            self.assertTrue(all(row["provider"]["state"] == "returned" for row in db._load_all()))
+
     async def test_complete_query_bundle_can_be_repeated_with_edited_selection(self):
         record = dict(request(), arguments={
             "uri": "content://demo/notes", "projection": None,
@@ -362,6 +477,84 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProviderUITests(IsolatedAppTestCase):
+    async def test_clear_history_keeps_provider_intercept_live_without_recreating_captures(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "providers"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(140, 48)) as pilot:
+            app.query_one("#main_tabs", TabbedContent).active = "tab_intercept"
+            await pilot.pause()
+            service = app.provider_service
+            session = SimpleNamespace(_config=SimpleNamespace(target_label=lambda: "demo"), is_ready=lambda: True,
+                                      cleanup=lambda: None)
+            service.bind(session)
+            app.frida_session = session
+            app._connection_state = "connected"
+            app._intercept_mode = True
+            session.provider_cb(request())
+            app._provider_tick()
+            self.assertEqual(app._current_decision_id, "provider-1")
+            self.assertEqual(len(app.db.provider_calls()), 1)
+
+            with patch.object(app.db, "save_provider_call", side_effect=sqlite3.OperationalError("busy")):
+                session.provider_cb(dict(request("unsaved"), state="forwarded", decisionId=None))
+                service.drain()
+            self.assertEqual(len(service.unsaved), 1)
+            session.provider_cb(dict(request("queued"), state="forwarded", decisionId=None))
+            app.action_clear_history()
+            self.assertEqual(service.held, "provider-1")
+            self.assertFalse(service.unsaved)
+            self.assertIsNone(service.error)
+
+            session.provider_cb({"noxenEvent": "provider_response", "id": "provider-1", "state": "held",
+                                 "phase": "response", "decisionId": "provider-1:response", "time": 20,
+                                 "result": {"type": "android.database.Cursor", "opaque": True}})
+            app._provider_tick()
+            self.assertEqual(app._current_decision_id, "provider-1:response")
+            self.assertTrue(app.query_one("#btn_read_cursor").display)
+            table = {"columns": ["title"], "rows": [[{"type": "string", "value": "note"}]]}
+            session.provider_cb({"noxenEvent": "provider_response", "id": "provider-1", "state": "held",
+                                 "phase": "response", "decisionId": "provider-1:response", "cursor": table})
+            app._provider_tick()
+            self.assertFalse(app.query_one("#btn_edit").disabled)
+            app._enter_edit_mode()
+            self.assertIn('"note"', app.query_one("#edit_form", JsonRequestEditor).area.text)
+
+            for id_ in ("provider-1", "queued"):
+                session.provider_cb({"noxenEvent": "provider_result", "id": id_, "state": "returned",
+                                     "decisionId": None, "time": 30})
+            app._provider_tick()
+            self.assertFalse(app._intent_blocked)
+            self.assertFalse(app._edit_mode)
+            self.assertEqual(app._all_intents, [])
+            self.assertEqual(app.db._load_all(), [])
+            self.assertEqual(app.db.provider_calls(), [])
+
+            session.provider_cb(dict(request("new"), state="forwarded", decisionId=None))
+            app._provider_tick()
+            service.bind(None)
+            service.retry_save(final=True)
+            self.assertEqual([row["id"] for row in app.db.provider_calls()], ["new"])
+            self.assertEqual([entry["provider"]["id"] for entry in app.db._load_all()], ["new"])
+
+    async def test_quit_saves_all_provider_events_delivered_during_observer_cleanup(self):
+        path = self.settings_path.parent / "provider-quit.noxen"
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(path), skip_device_scan=True))
+        async with app.run_test(size=(130, 42)) as pilot:
+            session = SimpleNamespace(_config=SimpleNamespace(target_label=lambda: "demo"),
+                                      stop_monitor=lambda: None, cleanup=lambda: enqueue_queries(session, 80))
+            app.frida_session = session
+            app._connection_state = "connected"
+            app.provider_service.bind(session)
+            await pilot.press("ctrl+q")
+            await app.workers.wait_for_complete()
+        reopened = ProjectDB(str(path))
+        try:
+            restored = reopened.open_existing()
+            self.assertEqual(len(restored), 80)
+            self.assertTrue(all(row["provider"]["state"] == "returned" for row in restored))
+        finally:
+            reopened.close()
+
     async def test_get_type_response_can_be_edited_without_read_cursor(self):
         app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "mime-response"),
                                        skip_device_scan=True))

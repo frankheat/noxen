@@ -139,7 +139,8 @@ def render_provider(entry):
         return f"[dim]  {escape(label)}{padding} :[/dim] {escape(str(value))}"
     order = capture_order_label(entry)
     timestamp = format_detail_timestamp(entry["timestamp"], has_capture_order=bool(order))
-    out = ["", f"[bold]#{entry['id']}[/bold] [dim]|[/dim] {escape(timestamp)} [dim]|[/dim] {escape(record['state'].upper())}"]
+    prefix = f"[bold]#{entry['id']}[/bold] [dim]|[/dim] " if entry.get("id") is not None else ""
+    out = ["", f"{prefix}{escape(timestamp)} [dim]|[/dim] {escape(record['state'].upper())}"]
     if order:
         out += ["", row("Capture order", order)]
     out += ["", "[bold]\\[HOOK][/bold]", row("Class", entry["class"]), row("Method", entry["method"]),

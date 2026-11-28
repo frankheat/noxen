@@ -13,8 +13,10 @@ class AppLifecycleTests(unittest.TestCase):
         intercept_states = []
         intercept_clears = []
         info_clears = []
+        provider_bindings = []
         fake_app = SimpleNamespace(
             frida_session=target_session,
+            provider_service=SimpleNamespace(bind=provider_bindings.append),
             system_server_session=SimpleNamespace(cleanup=lambda: cleanup_calls.append(True)),
             set_intercept_state=intercept_states.append,
             call_from_thread=lambda callback: callback(),
@@ -36,6 +38,7 @@ class AppLifecycleTests(unittest.TestCase):
         self.assertEqual(intercept_states, [False])
         self.assertEqual(intercept_clears, [True])
         self.assertEqual(info_clears, [True])
+        self.assertEqual(provider_bindings, [None])
 
     def test_stale_detach_callback_does_not_change_current_session(self):
         current_session = object()

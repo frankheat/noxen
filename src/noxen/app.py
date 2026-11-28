@@ -445,9 +445,7 @@ class NoxenApp(App):
     def _start_validated_connection(self, device_id: str, config: SessionConfig, *, open_intercept=True):
         """Start the same session from Home or MCP after source validation."""
         self.sender_service.validate_observer_config(device_id, config)
-        if self.frida_session:
-            self.frida_session.cleanup()
-            self.frida_session = None
+        self._stop_observer()
         self._startup_messages.clear()
         self.set_intercept_state(False)
         self._init_session(config)
@@ -1710,6 +1708,7 @@ class NoxenApp(App):
             self._clear_info_tab()
             self.notify(message, severity="error", timeout=6)
             self.set_timer(3, lambda: self._clear_session_error_state(generation))
+            self.provider_service.bind(None)
 
         try:
             self.call_from_thread(_do)
@@ -1743,6 +1742,7 @@ class NoxenApp(App):
                 pass
             self._clear_intercept_output()
             self._clear_info_tab()
+            self.provider_service.bind(None)
         try:
             self.call_from_thread(_do)
         except Exception:
@@ -1758,10 +1758,16 @@ class NoxenApp(App):
                 if session is self.frida_session:
                     self._do_disconnect()
 
+    def _stop_observer(self):
+        session, self.frida_session = self.frida_session, None
+        try:
+            if session is not None:
+                session.cleanup()
+        finally:
+            self.provider_service.bind(None)
+
     def _do_disconnect(self):
-        if self.frida_session:
-            self.frida_session.cleanup()
-            self.frida_session = None
+        self._stop_observer()
         self._connection_state = "disconnected"
         self._session_device_id = ""
         self._session_api_level = None
@@ -1996,9 +2002,10 @@ class NoxenApp(App):
 
     def _provider_tick(self):
         service = self.provider_service
-        service.drain()
         if self._connection_state == "disconnected" and service.session is not None:
             service.bind(None)
+        else:
+            service.drain()
         record = service.records.get(service.held)
         current = self._current_intercepted_entry or {}
         previous_provider = current.get("provider")
@@ -2013,17 +2020,22 @@ class NoxenApp(App):
                     self._pass_provider(service.connection, record.get("decisionId"))
                 return
             decision_id = record.get("decisionId")
+            entry = self._provider_history_entries.get((service.connection, record["id"]))
             if decision_id != self._current_decision_id:
-                with self._history_lock:
-                    entry = self._provider_history_entries.get((service.connection, record["id"]))
-                if entry:
-                    self.set_intercept_state(True)
-                    self._on_intercept_display("", entry["id"], decision_id)
-            elif self._edit_mode and record.get("error") and self._edit_forward_pending:
-                self._set_edit_forward_pending(False)
-                self._show_edit_state(record["error"])
-            elif not self._edit_mode and getattr(self, "_provider_render_version", None) != service.version:
-                self._refresh_intercept_display()
+                if entry is None:
+                    entry = provider_entry(record, service.connection)
+                self.set_intercept_state(True)
+                self._on_intercept_display("", decision_id=decision_id, entry=entry)
+            else:
+                changed = getattr(self, "_provider_render_version", None) != service.version
+                if entry is None and previous_provider and changed:
+                    # The active decision can outlive its History row.
+                    current.update(provider_entry(record, service.connection))
+                if self._edit_mode and record.get("error") and self._edit_forward_pending:
+                    self._set_edit_forward_pending(False)
+                    self._show_edit_state(record["error"])
+                elif not self._edit_mode and changed:
+                    self._refresh_intercept_display()
             self._provider_render_version = service.version
         elif previous_provider and str(self._current_decision_id).startswith("provider-"):
             self.set_intercept_state(False)
@@ -2303,16 +2315,15 @@ class NoxenApp(App):
         self._fill_table_rows(table, filtered)
 
 
-    def _on_intercept_display(self, _text, entry_id=None, decision_id=None):
+    def _on_intercept_display(self, _text, entry_id=None, decision_id=None, *, entry=None):
         if threading.current_thread() is not threading.main_thread():
-            self.call_from_thread(self._on_intercept_display, _text, entry_id, decision_id)
+            self.call_from_thread(self._on_intercept_display, _text, entry_id, decision_id, entry=entry)
             return
         # The next hook can publish its hold before the previous forward RPC
         # reaches the UI. Retire the old draft when the decision changes.
         if self._edit_mode and self._current_decision_id != decision_id:
             self._exit_edit_mode()
-        entry = None
-        if entry_id is not None:
+        if entry is None and entry_id is not None:
             entry = next((e for e in self._all_intents if e["id"] == entry_id), None)
 
         if entry is None:
@@ -2323,7 +2334,7 @@ class NoxenApp(App):
             self._write_rich("intercept_output", _text)
             return
 
-        self._current_intercept_id = entry["id"]
+        self._current_intercept_id = entry.get("id")
         self._current_decision_id = decision_id
         self._current_intercepted_entry = entry
         self._staged_mods.clear()
@@ -2479,8 +2490,8 @@ class NoxenApp(App):
                 if exit_anyway:
                     break
                 self.sender_service.retry_save()
-            self.provider_service.drain()
-            self.provider_service.retry_save()
+            self._stop_observer()
+            self.provider_service.retry_save(final=True)
             while self.provider_service.unsaved:
                 exit_anyway = await self.push_screen_wait(RecordingDialog(
                     f"Provider calls could not be saved.\n\n{self.provider_service.error or 'More records remain to save.'}",
@@ -2488,7 +2499,7 @@ class NoxenApp(App):
                 ))
                 if exit_anyway:
                     break
-                self.provider_service.retry_save()
+                self.provider_service.retry_save(final=True)
             self.exit()
 
     def set_intercept_state(self, is_intercepted):
@@ -2535,6 +2546,7 @@ class NoxenApp(App):
         try:
             with self._history_lock:
                 self.db.clear_intents()
+                self.provider_service.history_cleared()
                 self._history_epoch += 1
                 self._all_intents.clear()
                 self._provider_history_entries.clear()
@@ -3018,7 +3030,8 @@ class NoxenApp(App):
         if self.frida_session:
             self.frida_session.connection_failed_cb = None
             self.frida_session.disconnected_cb = None
-            self.frida_session.cleanup()
+        self._stop_observer()
+        self.provider_service.retry_save(final=True)
         self._cleanup_system_server_session()
         if self.db:
             self.db.close()
