@@ -30,6 +30,7 @@ from noxen.history_columns import (
 )
 from noxen.rendering import format_capture_time
 from noxen.textual_compat import is_select_empty
+from noxen.toggle_row_table import ToggleRowTable
 from noxen.ui_theme import enabled_cell, themed_markup
 
 
@@ -704,7 +705,7 @@ class FilterModal(ModalScreen):
             with Horizontal(id="hfm_topbar"):
                 yield Button("✕", id="hfm_btn_close")
             yield Label(self._title, id="hfm_title")
-            yield DataTable(id="hfm_filters_table", cursor_type="row")
+            yield ToggleRowTable(id="hfm_filters_table", cursor_type="row")
             with Horizontal(id="hfm_remove_row"):
                 yield Button("Edit", id="hfm_btn_edit", disabled=True)
                 yield Button("Remove selected", id="hfm_btn_remove", classes="danger", disabled=True)
@@ -736,13 +737,17 @@ class FilterModal(ModalScreen):
 
     def _rebuild_table(self):
         table = self.query_one("#hfm_filters_table", DataTable)
+        selected_key = str(self._selected_filter_id)
         table.clear()
         for f in self._fm.export():
             enabled = f.get("enabled", True)
             on_cell = enabled_cell(enabled, self.app.current_theme.dark)
             rule_str = " ".join(f"{k}={v}" for k, v in f["rule"].items())
             table.add_row(on_cell, str(f["id"]), f["type"], rule_str, key=str(f["id"]))
-        self._selected_filter_id = None
+        if selected_key in table.rows:
+            table.move_cursor(row=table.get_row_index(selected_key), animate=False)
+        else:
+            self._selected_filter_id = None
         self._selection_changed()
 
     def _selection_changed(self):
@@ -753,26 +758,18 @@ class FilterModal(ModalScreen):
                 )
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
-        if event.data_table.id != "hfm_filters_table":
+        table = event.data_table
+        if table.id != "hfm_filters_table" or not 0 <= table.cursor_row < table.row_count:
             return
-        if event.row_key and event.row_key.value is not None:
+        if event.row_key == table.ordered_rows[table.cursor_row].key and event.row_key.value is not None:
             self._selected_filter_id = int(event.row_key.value)
-        self._selection_changed()
+            self._selection_changed()
 
-    def on_data_table_row_selected(self, event: DataTable.RowSelected):
-        if event.data_table.id != "hfm_filters_table":
-            return
-        if event.row_key and event.row_key.value is not None:
-            self._selected_filter_id = int(event.row_key.value)
-        table = self.query_one("#hfm_filters_table", DataTable)
-        if table.hover_coordinate.column == 0:
-            self._toggle_selected()
-
-    def _toggle_selected(self):
-        if self._selected_filter_id is None:
-            return
-        draft = FilterManager.from_saved(self._fm.export())
-        self._commit(draft, draft.toggle(str(self._selected_filter_id)))
+    def on_toggle_row_table_toggle_requested(self, event: ToggleRowTable.ToggleRequested):
+        event.stop()
+        if event.row_key in event.table.rows:
+            draft = FilterManager.from_saved(self._fm.export())
+            self._commit(draft, draft.toggle(event.row_key))
 
     def _remove_selected(self):
         selected_id = self._selected_filter_id

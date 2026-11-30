@@ -22,6 +22,39 @@ class PanelControlTests(IsolatedAppTestCase):
     async def asyncSetUp(self):
         asyncio.get_running_loop().slow_callback_duration = 1.0
 
+    async def test_filter_toggle_is_bound_to_the_clicked_cell_or_space(self):
+        app = NoxenApp(project_args_without_device_scan(str(self.settings_path.parent / "toggle.noxen")))
+        async with app.run_test(size=(108, 38)) as pilot:
+            for tab, manager, load in (
+                ("intercept", app.filter_manager, app.db.load_intercept_filters),
+                ("history", app._history_filter_manager, app.db.load_history_filters),
+            ):
+                with self.subTest(tab=tab):
+                    manager.add("focus", ["action=FIRST"])
+                    manager.add("focus", ["action=SECOND"])
+                    app.query_one("#main_tabs").active = f"tab_{tab}"
+                    await pilot.pause()
+                    await pilot.click(f"#btn_{tab}_filters")
+                    table = app.screen.query_one("#hfm_filters_table")
+                    table.focus()
+                    await pilot.hover(table, offset=(1, 2))
+                    await pilot.press("down", "enter")
+                    self.assertEqual(table.cursor_row, 1)
+                    self.assertTrue(all(row["enabled"] for row in manager.export()))
+
+                    await pilot.press("space")
+                    self.assertEqual([row["enabled"] for row in load()], [True, False])
+                    self.assertEqual(table.cursor_row, 1)
+                    await pilot.press("space")
+                    self.assertEqual([row["enabled"] for row in load()], [True, True])
+
+                    await pilot.click(table, offset=(1, 2), button=3)
+                    await pilot.click(table, offset=(10, 2))
+                    self.assertEqual([row["enabled"] for row in load()], [True, True])
+                    await pilot.click(table, offset=(1, 2))
+                    self.assertEqual([row["enabled"] for row in load()], [False, True])
+                    await pilot.click("#hfm_btn_close")
+
     async def test_removing_another_filter_keeps_the_edit_open_in_both_tabs(self):
         app = NoxenApp(project_args_without_device_scan(str(self.settings_path.parent / "filters.noxen")))
         async with app.run_test(size=(108, 38)) as pilot:

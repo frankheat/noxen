@@ -15,7 +15,6 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual import work
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, OptionList, Rule, Select, Static, Switch, TabbedContent, TabPane
 from textual.widgets.option_list import Option
@@ -31,6 +30,7 @@ from noxen.rendering import capture_datetime, capture_order_label, format_captur
 from noxen.sender import SenderError
 from noxen.sender_capture import prepare_monitor_request
 from noxen.textual_compat import set_button_label
+from noxen.toggle_row_table import ToggleRowTable
 from noxen.ui_theme import enabled_cell
 
 ALL_HOOKS_ROW = ":all"
@@ -333,43 +333,6 @@ class MonitorRecording:
     dirty: bool = True
 
 
-class MonitorProfileTable(DataTable):
-    class ToggleRequested(Message):
-        def __init__(self, profile_id):
-            super().__init__()
-            self.profile_id = profile_id
-
-    def on_click(self, event):
-        meta = event.style.meta
-        row = meta.get("row", -1)
-        if (event.button == 1 and meta.get("column") == 0
-                and not meta.get("out_of_bounds") and 0 <= row < self.row_count):
-            profile_id = self.ordered_rows[row].key.value
-            if profile_id == ALL_HOOKS_ROW:
-                return
-            event.prevent_default()
-            event.stop()
-            self.move_cursor(row=row)
-            self.post_message(self.ToggleRequested(profile_id))
-
-
-class MonitorHookTable(DataTable):
-    class ToggleRequested(Message):
-        def __init__(self, row_key):
-            super().__init__()
-            self.row_key = row_key
-
-    def on_click(self, event):
-        meta = event.style.meta
-        row = meta.get("row", -1)
-        if (event.button == 1 and meta.get("column") == 0
-                and not meta.get("out_of_bounds") and 0 <= row < self.row_count):
-            event.prevent_default()
-            event.stop()
-            self.move_cursor(row=row)
-            self.post_message(self.ToggleRequested(self.ordered_rows[row].key.value))
-
-
 class MonitorActionsMenu(ModalScreen):
     BINDINGS = [("escape", "dismiss", "Close")]
     WIDTH = 29
@@ -544,7 +507,7 @@ class MonitorPane(Vertical):
                             yield ModalButton("+ New profile", id="monitor_new")
                             yield ModalButton("⋯", id="monitor_profile_actions", tooltip="Profile actions")
                         yield Rule(classes="section_separator")
-                        yield MonitorProfileTable(id="monitor_profiles", cursor_type="row", fixed_rows=1,
+                        yield ToggleRowTable(id="monitor_profiles", cursor_type="row", fixed_rows=1,
                                                   classes="monitor_table")
                         yield Rule(classes="section_separator")
                     yield Rule("vertical", id="monitor_profile_separator", classes="section_separator")
@@ -559,7 +522,7 @@ class MonitorPane(Vertical):
                                 yield ModalButton("Restore missing hooks", id="monitor_restore")
                         yield Rule(classes="section_separator")
                         yield Label("", id="monitor_hooks_empty", classes="monitor_empty")
-                        yield MonitorHookTable(id="monitor_hooks", cursor_type="row", classes="monitor_table")
+                        yield ToggleRowTable(id="monitor_hooks", cursor_type="row", classes="monitor_table")
                         yield Rule(classes="section_separator")
 
     def on_mount(self):
@@ -1382,11 +1345,13 @@ class MonitorPane(Vertical):
         self.hook_sorts[self.selected_profile] = (key, key == previous and not reverse)
         self.refresh_hooks(rebuild_columns=True)
 
-    def on_monitor_hook_table_toggle_requested(self, event):
+    def on_toggle_row_table_toggle_requested(self, event: ToggleRowTable.ToggleRequested):
         event.stop()
-        table = self.query_one("#monitor_hooks", DataTable)
-        if event.row_key in table.rows:
+        table = event.table
+        if table.id == "monitor_hooks" and event.row_key in table.rows:
             self.toggle_hook(table.get_row_index(event.row_key))
+        elif table.id == "monitor_profiles" and event.row_key != ALL_HOOKS_ROW:
+            self.toggle_profile(event.row_key)
 
     def toggle_hook(self, row):
         if self.app._connection_state == "connecting" or not 0 <= row < len(self.hook_rows):
@@ -1397,19 +1362,6 @@ class MonitorPane(Vertical):
         hook = target["hooks"][index]
         hook["enabled"] = not hook.get("enabled", True)
         self.save(profiles, self.selected_profile)
-
-    def on_key(self, event):
-        if event.key == "space" and getattr(self.app.focused, "id", None) == "monitor_hooks":
-            event.stop()
-            self.toggle_hook(self.query_one("#monitor_hooks", DataTable).cursor_row)
-        elif event.key == "space" and getattr(self.app.focused, "id", None) == "monitor_profiles":
-            event.stop()
-            if self.selected_profile != ALL_HOOKS_ROW:
-                self.toggle_profile(self.selected_profile)
-
-    def on_monitor_profile_table_toggle_requested(self, event):
-        event.stop()
-        self.toggle_profile(event.profile_id)
 
     def toggle_profile(self, profile_id):
         if self.app._connection_state == "connecting":
