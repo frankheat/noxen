@@ -317,6 +317,7 @@ class NoxenApp(App):
         self._info_selected_component: str | None = None
         # Only rendering is deferred; captures and outcomes are saved immediately.
         self._history_refresh_pending = False
+        self._history_width_dirty: set[int] = set()
         self._history_columns_dirty = True
         self._sort_column: str | None = "id"
         self._sort_reverse: bool = True
@@ -1984,6 +1985,7 @@ class NoxenApp(App):
                 old_id = current["id"]
                 current.update(entry)
                 current["id"] = history_id or old_id
+                self._history_width_dirty.update((old_id, current["id"]))
             if error:
                 current["persistence_error"] = error
             else:
@@ -2258,7 +2260,10 @@ class NoxenApp(App):
 
     def _fill_table_rows(self, table, filtered):
         """Give the table the complete result, without materializing every cell."""
-        table.set_entries(filtered, notify=False)
+        with self._history_lock:
+            changed_ids = self._history_width_dirty
+            self._history_width_dirty = set()
+        table.set_entries(filtered, notify=False, changed_ids=changed_ids)
         # Result and detail must agree on the first frame, not after a queued
         # highlight message from the table has made another trip through the UI.
         self._show_history_entry(table.selected_id)
@@ -2532,6 +2537,7 @@ class NoxenApp(App):
                 self._all_intents.clear()
                 self._provider_history_entries.clear()
                 self._history_search_index.clear()
+                self._history_width_dirty.clear()
                 self._history_selected_entry = None
                 self._history_refresh_pending = False
         except Exception as error:
@@ -2996,6 +3002,7 @@ class NoxenApp(App):
 
         if entry is not None:
             with self._history_lock:
+                self._history_width_dirty.add(intent_id)
                 self._history_refresh_pending = True
 
     def _clear_intercept_output(self, resolved_entry=None):

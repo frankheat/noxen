@@ -5,6 +5,7 @@ the ordered result and keeps selection by event ID. It uses public Textual APIs;
 there is deliberately no cache of rendered events to invalidate after edits.
 """
 from dataclasses import dataclass
+from operator import itemgetter
 
 from rich.cells import cell_len
 from rich.style import Style
@@ -106,6 +107,8 @@ class HistoryTable(ScrollView, can_focus=True):
         self.columns: dict[str, HistoryColumn] = {}
         self._entries: list[dict] = []
         self._positions: dict[int, int] = {}
+        self._width_keys: tuple[str, ...] = ()
+        self._row_widths: dict[int, tuple[int, ...]] = {}
         self.selected_id: int | None = None
         self._hover_id: int | None = None
         self._hover_header: str | None = None
@@ -127,7 +130,7 @@ class HistoryTable(ScrollView, can_focus=True):
     def configure_columns(self, columns: list[tuple[str, str, int | None]]) -> None:
         self.columns = {key: HistoryColumn(label, width) for key, label, width in columns}
 
-    def set_entries(self, entries: list[dict], *, notify: bool = True) -> None:
+    def set_entries(self, entries: list[dict], *, notify: bool = True, changed_ids: set[int] | None = None) -> None:
         """Replace the result view, not the underlying captured events."""
         old_row = self.cursor_row
         old_scroll = int(self.scroll_y)
@@ -139,17 +142,7 @@ class HistoryTable(ScrollView, can_focus=True):
         self.selected_id = (old_id if old_id in self._positions else entries[0]["id"]) if entries and self.columns else None
         self._hover_id = self._hover_header = None
 
-        # Measure plain values across the WHOLE result so off-screen long values
-        # cannot cause columns to jump while scrolling. No per-event width cache.
-        automatic = [(key, column) for key, column in self.columns.items() if column.width is None]
-        for column in self.columns.values():
-            column.content_width = _cell_width(column.label)
-        if automatic:
-            measure_capture_order = any(key == "capture_order" for key, _ in automatic)
-            for entry in self._entries:
-                values = history_row_texts(entry, include_capture_order=measure_capture_order)
-                for key, column in automatic:
-                    column.content_width = max(column.content_width, _cell_width(values[key]))
+        self._measure_columns(changed_ids)
         self.virtual_size = Size(sum(c.render_width for c in self.columns.values()),
                                  self.row_count + bool(self.columns))
         if old_id == self.selected_id and was_visible:
@@ -165,6 +158,37 @@ class HistoryTable(ScrollView, can_focus=True):
 
     def clear(self) -> None:
         self.set_entries([])
+
+    def _measure_columns(self, changed_ids: set[int] | None) -> None:
+        keys = tuple(key for key, column in self.columns.items() if column.width is None)
+        # A caller that cannot report mutations gets fresh measurements.
+        if changed_ids is None or keys != self._width_keys:
+            self._row_widths.clear()
+            self._width_keys = keys
+        else:
+            for entry_id in changed_ids:
+                self._row_widths.pop(entry_id, None)
+
+        for column in self.columns.values():
+            column.content_width = _cell_width(column.label)
+        if not keys or not self._entries:
+            return
+
+        # Keep measurements for filtered-out rows, but take maxima only over the
+        # current result. The cache holds cell widths, never rendered content.
+        widths = self._row_widths
+        visible_widths = []
+        measure_capture_order = "capture_order" in keys
+        for entry in self._entries:
+            entry_id = entry["id"]
+            row_widths = widths.get(entry_id)
+            if row_widths is None:
+                values = history_row_texts(entry, include_capture_order=measure_capture_order)
+                row_widths = widths[entry_id] = tuple(_cell_width(values[key]) for key in keys)
+            visible_widths.append(row_widths)
+        for index, key in enumerate(keys):
+            column = self.columns[key]
+            column.content_width = max(column.content_width, max(map(itemgetter(index), visible_widths)))
 
     def _page_height(self) -> int:
         return max(1, self.scrollable_content_region.height - bool(self.columns))

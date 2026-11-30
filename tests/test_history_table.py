@@ -249,15 +249,46 @@ class HistoryTableTests(unittest.IsolatedAsyncioTestCase):
         app = TableApp([])
         async with app.run_test(size=(120, 24)) as pilot:
             table = app.query_one(HistoryTable)
+            items = [entry(i) for i in range(10000)]
             with patch('noxen.history_table.history_row_values', wraps=history_row_values) as formatter:
-                table.set_entries([entry(i) for i in range(10000)])
+                table.set_entries(items, changed_ids=set())
                 await pilot.pause()
                 self.assertEqual(table.row_count, 10000)
                 self.assertLess(formatter.call_count, 100)
+            with patch('noxen.history_table.history_row_texts', wraps=history_table.history_row_texts) as measure:
+                table.set_entries([*items, entry(10000)], changed_ids=set())
+                measure.assert_called_once()
+                self.assertEqual(measure.call_args.args[0]['id'], 10000)
+            table.set_entries(items, changed_ids=set())
             table.action_last()
             await pilot.pause()
             self.assertEqual(table.selected_id, 9999)
             self.assertIn('9999', '\n'.join(table.render_line(y).text for y in range(table.size.height)))
+
+    async def test_cached_widths_follow_filters_mutations_and_clear(self):
+        short = entry(1)
+        wide = entry(2, intent={"action": "漢" * 50})
+        app = TableApp([])
+        async with app.run_test() as pilot:
+            table = app.query_one(HistoryTable)
+            table.configure_columns([('action', 'Action', None)])
+            table.set_entries([short, wide], changed_ids=set())
+            self.assertEqual(table.columns['action'].content_width, 100)
+
+            table.set_entries([short], changed_ids=set())
+            self.assertEqual(table.columns['action'].content_width, len(short['intent']['action']))
+            table.set_entries([short, wide], changed_ids=set())
+            self.assertEqual(table.columns['action'].content_width, 100)
+
+            wide['intent']['action'] = 'edited while filtered out'
+            table.set_entries([short], changed_ids={2})
+            table.set_entries([short, wide], changed_ids=set())
+            self.assertEqual(table.columns['action'].content_width, len(wide['intent']['action']))
+
+            table.clear()
+            table.set_entries([entry(2)], changed_ids=set())
+            self.assertEqual(table.columns['action'].content_width, len('ACTION_2'))
+            await pilot.pause()
 
     async def test_focused_selection_style_matches_native_in_both_themes(self):
         app = TableApp([entry(1), entry(2), entry(3, outcome='dropped')])
