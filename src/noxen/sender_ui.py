@@ -186,6 +186,8 @@ class SenderPane(Vertical):
     SenderPane .side_header { height: 3; }
     SenderPane .side_header > Label { width: 1fr; height: 3; margin-left: 1; content-align: left middle; text-style: bold; }
     SenderPane RichLog { height: 1fr; border: none; background: $background; }
+    /* Results wrap after layout. The previous layout can briefly be wider than the pane. */
+    SenderPane #sender_run_detail { overflow-x: hidden; }
     SenderPane .section_separator { height: 1; margin: 0; }
     SenderPane.stacked #sender_split { layout: vertical; }
     """

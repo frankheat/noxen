@@ -15,9 +15,9 @@ from textual.widgets import (
     DirectoryTree,
     Input,
     Label,
-    RichLog,
     Rule,
     Select,
+    Static,
     Switch,
     TextArea,
 )
@@ -97,7 +97,8 @@ class CrashesModal(ModalScreen):
             yield Label("Crashes", id="crash_title", markup=False)
             yield DataTable(id="crash_table", cursor_type="row", show_row_labels=False)
             yield Rule(classes="section_separator")
-            yield RichLog(id="crash_report", wrap=True, auto_scroll=False)
+            with VerticalScroll(id="crash_report"):
+                yield Static(id="crash_report_text", markup=False)
             with Horizontal(id="crash_actions"):
                 yield ModalButton("Close", id="crash_close")
 
@@ -116,7 +117,7 @@ class CrashesModal(ModalScreen):
             self._show_crash(records[0]["id"])
             table.focus()
         else:
-            self.query_one("#crash_report", RichLog).write("No crashes recorded in this project.")
+            self.query_one("#crash_report_text", Static).update("No crashes recorded in this project.")
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted):
         if event.row_key.value is not None:
@@ -138,10 +139,8 @@ class CrashesModal(ModalScreen):
         lines.extend(("", crash["report"] or "No report supplied by Frida."))
         if crash["report_truncated"]:
             lines.append("\nReport truncated.")
-        report = self.query_one("#crash_report", RichLog)
-        report.clear()
-        report.write(Text("\n".join(lines)))
-        report.scroll_home(animate=False)
+        self.query_one("#crash_report_text", Static).update(Text("\n".join(lines), overflow="fold"))
+        self.query_one("#crash_report", VerticalScroll).scroll_home(animate=False)
 
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()

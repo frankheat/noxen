@@ -158,7 +158,9 @@ class MCPServiceTests(MCPAppTestCase):
 
     @with_app
     async def test_frida_crash_is_recorded_once_and_survives_project_reopen(self):
-        from textual.widgets import DataTable, RichLog
+        from textual.containers import VerticalScroll
+        from textual.geometry import Region
+        from textual.widgets import DataTable, Static
 
         self.app._init_session(SimpleNamespace(target_label=lambda: "dev.example"))
         session = self.app.frida_session
@@ -192,18 +194,37 @@ class MCPServiceTests(MCPAppTestCase):
         finally:
             reopened.close()
         self.app.db.save_crash({**saved, "summary": "SIGSEGV", "report": "First short report"})
-        self.app.db.save_crash({**saved, "summary": "SIGILL", "report": "Second report"})
+        long_report = "Second report\n" + "path/" * 350 + "\nEnd of report"
+        self.app.db.save_crash({**saved, "summary": "SIGILL", "report": long_report, "report_truncated": False})
         tabs = self.app.query_one("#main_tabs", TabbedContent)
         tabs.active = "tab_log"
         await self.pilot.pause()
         await self.pilot.click("#log_crashes")
         table = self.app.screen.query_one("#crash_table", DataTable)
-        report = self.app.screen.query_one("#crash_report", RichLog)
+        scroller = self.app.screen.query_one("#crash_report", VerticalScroll)
+        report = scroller.query_one("#crash_report_text", Static)
         self.assertEqual(table.row_count, 3)
-        self.assertIn("Second report", "\n".join(line.text for line in report.lines))
+        self.assertIn("Second report", report.content.plain)
+        original_height = report.size.height
+        await self.pilot.resize_terminal(65, 40)
+        await self.pilot.pause()
+        self.assertGreater(report.size.height, original_height)
+        self.assertFalse(scroller.show_horizontal_scrollbar)
+        self.assertTrue(scroller.show_vertical_scrollbar)
+        scroller.scroll_end(animate=False, immediate=True)
+        await self.pilot.pause()
+        self.assertGreater(scroller.scroll_y, 0)
+        self.assertLessEqual(report.region.bottom, scroller.scrollable_content_region.bottom)
+        last_line, = report.render_lines(Region(0, report.size.height - 1, report.size.width, 1))
+        self.assertIn("End of report", last_line.text)
+        await self.pilot.resize_terminal(110, 40)
+        await self.pilot.pause()
+        self.assertEqual(report.size.height, original_height)
+        self.assertFalse(scroller.show_horizontal_scrollbar)
         table.move_cursor(row=1, animate=False)
         await self.pilot.pause()
-        self.assertIn("First short report", "\n".join(line.text for line in report.lines))
+        self.assertIn("First short report", report.content.plain)
+        self.assertEqual(scroller.scroll_y, 0)
         self.assertEqual(tabs.active, "tab_log")
         await self.pilot.click("#crash_close")
         await self.pilot.pause()

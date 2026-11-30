@@ -345,7 +345,9 @@ class SenderUITests(IsolatedAppTestCase):
                 "device": "emulator", "createdAt": "host time", "state": "returned",
                 "result": {"kind": "cursor", "columns": ["title", "attachment"],
                            "rows": [[{"type": "String", "value": "Release notes"},
-                                     {"type": "blob", "captured": False}]], "truncated": False},
+                                     {"type": "blob", "captured": False}],
+                                    [{"type": "String", "value": "a" * 640 + "end-of-note"},
+                                     {"type": "null", "value": None}]], "truncated": False},
             })
             self.assertTrue(await pilot.click("#--content-tab-tab_sender"))
             pane = app.query_one(SenderPane)
@@ -359,6 +361,16 @@ class SenderUITests(IsolatedAppTestCase):
             await settle(pilot, lambda: "[RAW RESULT]" in rendered())
             self.assertIn("[RAW RESULT]", rendered())
             self.assertIn("truncated", rendered())
+            width_before_resize = log.content_size.width
+            horizontal_visibility = []
+            log.watch(log, "show_horizontal_scrollbar", lambda visible: horizontal_visibility.append(visible), init=False)
+            await pilot.press("alt+right", "alt+right")
+            await settle(pilot, lambda: log.content_size.width < width_before_resize and "end-of-note" in rendered())
+            self.assertLess(log.content_size.width, width_before_resize)
+            self.assertNotIn(True, horizontal_visibility)
+            self.assertFalse(log.show_horizontal_scrollbar)
+            self.assertIn("end-of-note", rendered())
+            self.assertTrue(log.show_vertical_scrollbar)
             self.assertTrue(await pilot.click("#sender_result_details"))
             await settle(pilot, lambda: "[TIMING]" in rendered())
             self.assertIn("[SENDER]", rendered())
