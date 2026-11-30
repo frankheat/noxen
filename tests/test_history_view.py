@@ -1,6 +1,7 @@
 import asyncio
 import copy
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from textual.widgets import Input, RichLog
 
@@ -108,6 +109,43 @@ class HistoryViewTests(IsolatedAppTestCase):
             self.assertIsNone(app._history_selected_entry)
             self.assertIsNone(table.selected_id)
             self.assertEqual(len(app.query_one('#history_detail', RichLog).lines), 0)
+
+    async def test_live_history_refresh_preserves_detail_scroll_until_selection_changes(self):
+        app = self.make_app(0)
+        long_capture = payload(1)
+        long_capture['infoIntent']['extras'] = {
+            f'item_{i}': {'type': 'java.lang.String', 'value': 'x' * 180} for i in range(35)
+        }
+        first_id = app._on_history_intent(long_capture, 1)
+        async with app.run_test(size=(120, 40)) as pilot:
+            table = await self.open_history(app, pilot)
+            detail = app.query_one('#history_detail', RichLog)
+            detail.scroll_to(x=detail.max_scroll_x, y=detail.max_scroll_y, animate=False, immediate=True)
+            await pilot.pause()
+            position = detail.scroll_offset
+            self.assertGreater(position.x, 0)
+            self.assertGreater(position.y, 0)
+
+            with patch.object(app, '_entry_renderable', wraps=app._entry_renderable) as render:
+                second_id = app._on_history_intent(payload(2), 2)
+                app._do_history_refresh()
+                await pilot.pause()
+                self.assertEqual(table.row_count, 2)
+                self.assertEqual(table.selected_id, first_id)
+                self.assertEqual(detail.scroll_offset, position)
+                render.assert_not_called()
+
+            app._update_outcome(first_id, 'dropped')
+            app._do_history_refresh()
+            await pilot.pause()
+            self.assertIn('DROPPED', '\n'.join(line.text for line in detail.lines))
+            self.assertEqual(detail.scroll_offset, position)
+
+            table.move_cursor(row=0)
+            await pilot.pause()
+            self.assertEqual(table.selected_id, second_id)
+            self.assertEqual(tuple(detail.scroll_offset), (0, 0))
+            self.assert_detail(app, table)
 
     async def test_offscreen_modification_updates_search_width_and_detail(self):
         app = self.make_app(60)

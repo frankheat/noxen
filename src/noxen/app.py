@@ -325,6 +325,7 @@ class NoxenApp(App):
         self._history_show_stack = False
         self._history_stack_depth: int = self._settings["stack_depth"]
         self._history_selected_entry: dict | None = None
+        self._history_detail_snapshot = None
         self._detail_json = False  # History and Intercept show captures as details or as JSON.
         self._intercept_mode = self._settings["intercept"]
         self._current_intercept_id: int | None = None
@@ -517,17 +518,7 @@ class NoxenApp(App):
         self.query_one(MonitorPane).refresh_profile_indicators()
         if self._app_info:
             self._apply_app_info(self._app_info)
-        if self._history_selected_entry:
-            try:
-                detail = self.query_one("#history_detail", RichLog)
-                detail.clear()
-                detail.write(self._entry_renderable(
-                    self._history_selected_entry,
-                    show_stack=self._history_show_stack,
-                    stack_depth=self._history_stack_depth,
-                ))
-            except Exception:
-                pass
+        self._refresh_history_detail(keep_position=True)
         if self._current_intercepted_entry:
             self._on_intercept_display(
                 "",
@@ -2383,19 +2374,9 @@ class NoxenApp(App):
 
     def _show_history_entry(self, entry_id: int | None):
         entry = next((e for e in self._all_intents if e["id"] == entry_id), None)
+        keep_position = entry is self._history_selected_entry
         self._history_selected_entry = entry
-        try:
-            detail = self.query_one("#history_detail", RichLog)
-            detail.clear()
-            if entry is not None:
-                detail.write(self._entry_renderable(
-                    entry,
-                    show_stack=self._history_show_stack,
-                    stack_depth=self._history_stack_depth,
-                ))
-                detail.scroll_home(animate=False)
-        except Exception:
-            pass
+        self._refresh_history_detail(keep_position=keep_position)
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected):
         table_id = event.data_table.id
@@ -2560,9 +2541,9 @@ class NoxenApp(App):
             return
         try:
             self.query_one("#history_table", HistoryTable).clear()
-            self.query_one("#history_detail", RichLog).clear()
         except Exception:
             pass
+        self._refresh_history_detail()
         self.write_log(log_success("History cleared", "history"), notify=True)
 
     def check_action(self, action: str, parameters) -> bool | None:
@@ -2893,18 +2874,26 @@ class NoxenApp(App):
                 return
             write_fn("[yellow]Intercept OFF[/yellow]")
 
-    def _refresh_history_detail(self):
-        if self._history_selected_entry is None:
+    def _refresh_history_detail(self, *, keep_position=False):
+        entry = self._history_selected_entry
+        view = self._detail_json, self.theme, self._history_show_stack, self._history_stack_depth
+        snapshot = (entry, view) if entry is not None else None
+        if snapshot == self._history_detail_snapshot:
             return
         try:
             detail = self.query_one("#history_detail", RichLog)
+            x, y = detail.scroll_offset if keep_position else (0, 0)
+            if entry is not None:
+                # The selected row can be updated in place by an outcome or response.
+                rendered_entry = copy.deepcopy(entry)
+                snapshot = (rendered_entry, view)
+                rendered = self._entry_renderable(rendered_entry, show_stack=self._history_show_stack,
+                                                   stack_depth=self._history_stack_depth)
             detail.clear()
-            detail.write(self._entry_renderable(
-                self._history_selected_entry,
-                show_stack=self._history_show_stack,
-                stack_depth=self._history_stack_depth,
-            ))
-            detail.scroll_home(animate=False)
+            if entry is not None:
+                detail.write(rendered)
+            detail.scroll_to(x=x, y=y, animate=False)
+            self._history_detail_snapshot = snapshot
         except Exception:
             pass
 
