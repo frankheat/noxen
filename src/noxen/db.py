@@ -310,6 +310,13 @@ class ProjectDB:
                 text TEXT NOT NULL,
                 error TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sender_recovered_drafts (
+                request_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (request_id, revision)
+            );
             CREATE TABLE IF NOT EXISTS sender_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 execution_key TEXT NOT NULL UNIQUE,
@@ -443,29 +450,75 @@ class ProjectDB:
         with self._lock, self._require_connection() as conn:
             conn.execute("DELETE FROM sender_drafts WHERE request_id=? AND revision=?", (request_id, revision))
 
-    def save_sender_request(self, request_id, revision, name, request, *, preserve_draft=False):
+    @staticmethod
+    def _recover_saved_sender_draft(conn, request_id):
+        conn.execute(
+            """INSERT INTO sender_recovered_drafts (request_id, revision, name, text)
+               SELECT d.request_id, d.revision, r.name, d.text FROM sender_drafts d
+               JOIN sender_requests r ON r.id=d.request_id WHERE d.request_id=?
+               ON CONFLICT(request_id, revision) DO NOTHING""", (request_id,))
+
+    def recover_sender_draft(self, request_id, revision, name, text):
+        with self._lock, self._require_connection() as conn:
+            conn.execute(
+                """INSERT INTO sender_recovered_drafts VALUES (?, ?, ?, ?)
+                   ON CONFLICT(request_id, revision) DO UPDATE SET name=excluded.name, text=excluded.text""",
+                (request_id, revision, name, text))
+
+    def sender_recovered_drafts(self):
+        with self._lock:
+            return self._require_connection().execute(
+                "SELECT request_id, revision, name, text FROM sender_recovered_drafts ORDER BY rowid DESC").fetchall()
+
+    def has_sender_recovered_drafts(self):
+        with self._lock:
+            return self._require_connection().execute(
+                "SELECT 1 FROM sender_recovered_drafts LIMIT 1").fetchone() is not None
+
+    def discard_sender_recovered_draft(self, request_id, revision, text):
+        with self._lock, self._require_connection() as conn:
+            if conn.execute(
+                    "DELETE FROM sender_recovered_drafts WHERE request_id=? AND revision=? AND text=?",
+                    (request_id, revision, text)).rowcount != 1:
+                raise ValueError("Recovered draft changed; reopen Drafts")
+
+    def save_sender_request(self, request_id, revision, name, request, *, consume_draft=False, draft=None):
         with self._lock, self._require_connection() as conn:
             if revision == 0:
                 conn.execute("INSERT INTO sender_requests VALUES (?, 1, ?, ?)",
                              (request_id, name, json.dumps(request, ensure_ascii=False)))
-            elif conn.execute(
-                "UPDATE sender_requests SET revision=revision+1, name=?, payload=? WHERE id=? AND revision=?",
-                (name, json.dumps(request, ensure_ascii=False), request_id, revision),
-            ).rowcount != 1:
+                if draft is not None:
+                    conn.execute("INSERT INTO sender_drafts VALUES (?, 1, ?, ?)", (request_id, *draft))
+                return 1
+            previous = conn.execute("SELECT payload FROM sender_requests WHERE id=? AND revision=?",
+                                    (request_id, revision)).fetchone()
+            if previous is None:
                 raise ValueError("Request changed; reload it before saving")
-            if preserve_draft:
+            same_payload = json.dumps(json.loads(previous[0]), sort_keys=True) == json.dumps(request, sort_keys=True)
+            follow_revision = not consume_draft and same_payload
+            if not follow_revision and not consume_draft:
+                self._recover_saved_sender_draft(conn, request_id)
+            if conn.execute(
+                    "UPDATE sender_requests SET revision=revision+1, name=?, payload=? WHERE id=? AND revision=?",
+                    (name, json.dumps(request, ensure_ascii=False), request_id, revision)).rowcount != 1:
+                raise ValueError("Request changed; reload it before saving")
+            if follow_revision:
                 conn.execute("UPDATE sender_drafts SET revision=? WHERE request_id=? AND revision=?",
                              (revision + 1, request_id, revision))
             else:
                 conn.execute("DELETE FROM sender_drafts WHERE request_id=?", (request_id,))
         return revision + 1
 
-    def remove_sender_requests(self, requests):
+    def remove_sender_requests(self, requests, *, recover_drafts=True):
         with self._lock, self._require_connection() as conn:
             for request_id, revision in requests:
+                if recover_drafts:
+                    self._recover_saved_sender_draft(conn, request_id)
                 if conn.execute("DELETE FROM sender_requests WHERE id=? AND revision=?",
                                 (request_id, revision)).rowcount != 1:
                     raise ValueError("Request changed; reload it before removing")
+                if not recover_drafts:
+                    conn.execute("DELETE FROM sender_recovered_drafts WHERE request_id=?", (request_id,))
                 conn.execute("DELETE FROM sender_runs WHERE json_extract(payload, '$.request_id')=?",
                              (request_id,))
 

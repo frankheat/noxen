@@ -711,7 +711,7 @@ class NoxenApp(App):
     def _show_edit_error(self, error: ValueError) -> None:
         self._show_edit_state(str(error))
         area = self.query_one("#edit_form", JsonRequestEditor).area
-        if (line := re.match(r"Line (\d+), column (\d+)", str(error))) and not area.folds:
+        if (line := re.match(r"Line (\d+), column (\d+)", str(error))) and not area.has_folded_text():
             area.move_cursor((int(line.group(1)) - 1, int(line.group(2)) - 1))
         area.focus()
 

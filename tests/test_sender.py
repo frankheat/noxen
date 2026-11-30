@@ -143,10 +143,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         self.assertEqual(signals, {})
 
-    async def test_drafts_follow_rename_but_not_replacement_or_deletion(self):
+    async def test_drafts_follow_rename_and_can_be_recovered_after_replacement_or_deletion(self):
         row = self.request
         self.db.save_sender_draft(row["id"], row["revision"], "{", "Incomplete JSON")
-        renamed = self.service.save_request("Renamed", row["request"], row["id"], row["revision"], preserve_draft=True)
+        renamed = self.service.save_request("Renamed", row["request"], row["id"], row["revision"])
         self.assertEqual(self.db.sender_draft(row["id"], renamed["revision"]), ("{", "Incomplete JSON"))
         with self.assertRaisesRegex(ValueError, "Request changed"):
             self.db.save_sender_draft(row["id"], row["revision"], "stale", "error")
@@ -154,9 +154,18 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                                             row["id"], renamed["revision"])
         self.assertIsNone(self.db.sender_draft(row["id"], renamed["revision"]))
         self.assertIsNone(self.db.sender_draft(row["id"], changed["revision"]))
-        self.db.save_sender_draft(row["id"], changed["revision"], "{", "Incomplete JSON")
+        self.assertEqual(self.db.sender_recovered_drafts(), [(row["id"], renamed["revision"], "Renamed", "{")])
+        self.db.save_sender_draft(row["id"], changed["revision"], '{"operation":', "Incomplete JSON")
         self.service.remove_request(row["id"], changed["revision"])
         self.assertIsNone(self.db.sender_draft(row["id"], changed["revision"]))
+        self.assertEqual(self.db.sender_recovered_drafts(), [
+            (row["id"], changed["revision"], "Renamed", '{"operation":'),
+            (row["id"], renamed["revision"], "Renamed", "{"),
+        ])
+        with self.assertRaisesRegex(ValueError, "Recovered draft changed"):
+            self.db.discard_sender_recovered_draft(row["id"], changed["revision"], "stale dialog")
+        self.db.discard_sender_recovered_draft(row["id"], changed["revision"], '{"operation":')
+        self.assertEqual(self.db.sender_recovered_drafts(), [(row["id"], renamed["revision"], "Renamed", "{")])
 
     async def test_execution_sends_the_mask_without_overwriting_authored_names(self):
         request = {"operation": "sendBroadcast", "intent": {"flags": ["FLAG_RECEIVER_FOREGROUND"]}}

@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import sqlite3
@@ -9,7 +10,8 @@ from textual.errors import NoWidget
 from textual.widgets import TabbedContent, Input, Label, OptionList, Select
 
 from noxen.app import NoxenApp
-from noxen.sender_ui import NEW_REQUEST_TEXT, RequestTab, SenderPane, SenderRenameModal, SenderTabMenu
+from noxen import sender_ui
+from noxen.sender_ui import NEW_REQUEST_TEXT, RequestTab, SenderDraftsModal, SenderPane, SenderRenameModal, SenderTabMenu
 from noxen.sender_json_editor import CompletionList
 from noxen.mcp_service import OperationError
 from noxen.textual_compat import is_select_empty
@@ -27,6 +29,233 @@ async def settle(pilot, condition, timeout=5.0):
 
 
 class SenderUITests(IsolatedAppTestCase):
+    async def test_tab_switch_saves_then_locks_the_editor_until_the_target_loads(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "tab-handoff"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(130, 42)) as pilot:
+            request = {"operation": "query", "uri": "content://demo/notes"}
+            first = app.sender_service.save_request("A", request)
+            second = app.sender_service.save_request("B", request)
+            app.query_one("#main_tabs").active = "tab_sender"
+            pane = app.query_one(SenderPane)
+            await settle(pilot, pane.editor_matches_selection)
+            area = pane.editor.area
+            draft = '{"projection":'
+            with patch.object(sender_ui, "AUTOSAVE_DELAY", 60):
+                area.load(draft)
+                with patch.object(app.db, "save_sender_draft", side_effect=sqlite3.OperationalError("disk full")):
+                    self.assertFalse(pane.select_request(second["id"]))
+                    self.assertEqual(pane.editor_target, (first["id"], None))
+                    self.assertTrue(pane.editor_matches_selection())
+                    self.assertEqual(area.text, draft)
+
+                entered, release = asyncio.Event(), asyncio.Event()
+                current_io = sender_ui.sender_io
+
+                async def delayed(callback, *args):
+                    if callback == app.db.sender_requests:
+                        entered.set()
+                        await release.wait()
+                    return await current_io(callback, *args)
+
+                with patch.object(sender_ui, "sender_io", delayed):
+                    self.assertTrue(pane.select_request(second["id"]))
+                    await asyncio.wait_for(entered.wait(), 3)
+                    self.assertTrue(area.read_only)
+                    self.assertFalse(pane.editor_matches_selection())
+                    self.assertTrue(pane.query_one("#sender_send").disabled)
+                    area.focus()
+                    area.move_cursor(area.document.end)
+                    await pilot.press("x", "ctrl+n", "alt+f")
+                    self.assertEqual(area.text, draft)
+                    self.assertEqual(app.db.sender_draft(first["id"], first["revision"])[0], draft)
+                    self.assertIsNone(pane.flush_editor())
+
+                    # A faster second choice cancels the first load, even when it returns to A.
+                    self.assertTrue(pane.select_request(first["id"]))
+                    release.set()
+                    await settle(pilot, pane.editor_matches_selection)
+                    self.assertEqual(pane.editor_target, (first["id"], None))
+                    self.assertTrue(pane.editor_matches_selection())
+                    self.assertEqual(area.text, draft)
+                    self.assertTrue(pane.select_request(second["id"]))
+                    await settle(pilot, pane.editor_matches_selection)
+                    self.assertTrue(pane.editor_matches_selection())
+                    self.assertEqual(pane.editor_target, (second["id"], None))
+                    self.assertEqual(app.db.sender_draft(first["id"], first["revision"])[0], draft)
+
+    async def test_run_switch_keeps_editor_locked_when_loading_fails_then_retries(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "run-handoff"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(130, 42)) as pilot:
+            service = app.sender_service
+            request = {"operation": "query", "uri": "content://demo/notes"}
+            row = service.save_request("Notes", {**request, "projection": ["latest"]})
+            ids = []
+            for name in ("oldest", "previous", "latest"):
+                ids.append(app.db.create_sender_run(name, {
+                    "request_id": row["id"], "revision": row["revision"], "name": row["name"],
+                    "request": {**row["request"], "projection": [name]}, "state": "returned",
+                    "sender": {"package": "dev.example", "pid": 1, "uid": 10001},
+                    "device": "emulator", "createdAt": "test",
+                    "result": {"kind": "cursor", "columns": [name], "rows": [], "truncated": False},
+                }))
+            app.query_one("#main_tabs").active = "tab_sender"
+            pane = app.query_one(SenderPane)
+            await settle(pilot, lambda: pane.editor_matches_selection() and pane._run_ids == ids[::-1])
+            pane.browse_runs(1)
+            await settle(pilot, lambda: pane.editor_matches_selection() and pane._editor_run_id == ids[1])
+            area = pane.editor.area
+            self.assertEqual(json.loads(area.text)["projection"], ["previous"])
+            entered, release = asyncio.Event(), asyncio.Event()
+            current_io = sender_ui.sender_io
+
+            async def delayed(callback, *args):
+                if callback == service.get_run and args == (ids[0],) and not entered.is_set():
+                    entered.set()
+                    await release.wait()
+                    raise sqlite3.OperationalError("read interrupted")
+                return await current_io(callback, *args)
+
+            with patch.object(sender_ui, "sender_io", delayed):
+                pane.browse_runs(1)
+                await asyncio.wait_for(entered.wait(), 3)
+                self.assertEqual(pane.editor_target, (row["id"], ids[0]))
+                self.assertTrue(area.read_only)
+                self.assertTrue(pane.query_one("#sender_run_newer").disabled)
+                area.focus()
+                area.move_cursor(area.document.end)
+                await pilot.press("x")
+                self.assertEqual(json.loads(area.text)["projection"], ["previous"])
+                pane.browse_runs(-1)
+                self.assertEqual(pane.editor_target, (row["id"], ids[0]))
+                release.set()
+                status = pane.query_one("#sender_request_status")
+                await settle(pilot, lambda: "read interrupted" in str(status.content))
+                self.assertIn("read interrupted", str(status.content))
+                self.assertTrue(area.read_only)
+                await settle(pilot, pane.editor_matches_selection)
+                self.assertTrue(pane.editor_matches_selection())
+                self.assertEqual(json.loads(area.text)["projection"], ["oldest"])
+                self.assertIsNone(app.db.sender_draft(row["id"], row["revision"]))
+
+    async def test_concurrent_sender_changes_recover_local_drafts_across_reopen(self):
+        path = self.settings_path.parent / "recover.noxen"
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(path), skip_device_scan=True))
+        local_text = '{"operation":"query","uri":"content://demo/notes","projection":["local"]}'
+        invalid = '{"operation":"query","uri":'
+        async with app.run_test(size=(130, 42)) as pilot:
+            service = app.sender_service
+            request = {"operation": "query", "uri": "content://demo/notes"}
+            original = service.save_request("Notes", request)
+            other = service.save_request("Other", request)
+            app.query_one("#main_tabs").active = "tab_sender"
+            pane = app.query_one(SenderPane)
+            await settle(pilot, lambda: pane._editor_key == (original["id"], original["revision"]))
+            area = pane.editor.area
+            with patch("noxen.sender_ui.AUTOSAVE_DELAY", 60):
+                area.load(local_text)
+                await pilot.pause()
+                renamed = service.save_request("Renamed", request, original["id"], original["revision"])
+                await settle(pilot, lambda: pane._editor_key == (renamed["id"], renamed["revision"]))
+                self.assertEqual(area.text, local_text)
+                self.assertEqual(app.db.sender_recovered_drafts(), [])
+
+                external = service.save_request("Renamed", {**request, "projection": ["external"]},
+                                                renamed["id"], renamed["revision"])
+                self.assertIsNone(pane.save_editor(for_send=True))
+                await settle(pilot, lambda: pane._editor_key == (external["id"], external["revision"]))
+                self.assertEqual(json.loads(area.text), external["request"])
+                self.assertEqual(app.db.sender_recovered_drafts(),
+                                 [(renamed["id"], renamed["revision"], "Renamed", local_text)])
+
+            area.load(invalid)
+            await settle(pilot, lambda: app.db.sender_draft(external["id"], external["revision"]) is not None)
+            pane.select_request(other["id"])
+            await settle(pilot, lambda: pane._editor_key == (other["id"], other["revision"]))
+            service.remove_request(external["id"], external["revision"])
+            await settle(pilot, lambda: len(app.db.sender_recovered_drafts()) == 2)
+            self.assertIsNone(app.db.sender_request(external["id"]))
+            self.assertEqual(app.db.sender_recovered_drafts()[0],
+                             (external["id"], external["revision"], "Renamed", invalid))
+
+        reopened = NoxenApp(SimpleNamespace(project=str(path), new_project=None, skip_device_scan=True))
+        async with reopened.run_test(size=(130, 42)) as pilot:
+            reopened.query_one("#main_tabs").active = "tab_sender"
+            pane = reopened.query_one(SenderPane)
+            drafts = pane.query_one("#sender_drafts")
+            await settle(pilot, lambda: drafts.display and bool(drafts.region) and pane._editor_key is not None)
+            await pilot.pause()
+            self.assertTrue(await pilot.click(drafts, offset=(2, 1)), str(drafts.region))
+            self.assertIsInstance(reopened.screen, SenderDraftsModal)
+            self.assertEqual(reopened.screen.query_one("#sender_draft_preview").area.text, invalid)
+            self.assertTrue(await pilot.click("#sender_draft_copy", offset=(2, 1)))
+            await settle(pilot, lambda: pane.editor.area.text == invalid)
+            self.assertEqual(pane.editor.area.text, invalid)
+            self.assertEqual(pane.selected()["name"], "Renamed recovered")
+            self.assertEqual(reopened.db.sender_draft(*pane._editor_key)[0], invalid)
+
+    async def test_format_only_changes_keep_the_revision_and_result_current(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "same-request"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(130, 42)) as pilot:
+            service = app.sender_service
+            original = service.save_request("Notes", {"operation": "query", "uri": "content://demo/notes",
+                                                       "projection": ["title"]})
+            run = {
+                "request_id": original["id"], "revision": original["revision"], "name": original["name"],
+                "request": original["request"], "sender": {"package": "dev.example", "uid": 10001, "pid": 1},
+                "device": "emulator", "createdAt": "host time", "state": "returned",
+                "result": {"kind": "cursor", "columns": ["title"], "rows": [], "truncated": False},
+            }
+            original_run = app.db.create_sender_run("original-run", run)
+            app.db.create_sender_run("latest-run", run)
+            app.query_one("#main_tabs").active = "tab_sender"
+            pane = app.query_one(SenderPane)
+            await settle(pilot, lambda: pane._editor_key == (original["id"], original["revision"])
+                         and pane._result_record is not None)
+            area = pane.editor.area
+            reordered = dict(reversed(tuple(original["request"].items())))
+            area.load(json.dumps(reordered, separators=(",", ":")))
+            await settle(pilot, lambda: not pane.editor_dirty())
+            self.assertEqual(app.db.sender_request(original["id"]), original)
+            self.assertFalse(pane.editor_dirty())
+
+            result = pane.query_one("#sender_run_detail")
+            rendered = lambda: " ".join(line.text for line in result.lines)
+            renamed = service.save_request("Renamed", original["request"], original["id"], original["revision"])
+            await settle(pilot, lambda: pane._result_record[0]["revision"] == renamed["revision"])
+            self.assertEqual(pane._result_record[0]["revision"], renamed["revision"])
+            self.assertNotIn("Changed since this run", rendered())
+
+            area.load(json.dumps({**original["request"], "projection": ["body"]}))
+            await settle(pilot, lambda: "Changed since this run" in rendered())
+            self.assertIn("Changed since this run", rendered())
+
+            updated = app.db.sender_request(original["id"])
+            invalid = '{"projection":'
+            area.load(invalid)
+            await settle(pilot, lambda: app.db.sender_draft(updated["id"], updated["revision"]) is not None)
+            pane.browse_runs(1)
+            pane.refresh_sender()
+            await settle(pilot, lambda: pane._editor_run_id == original_run)
+            self.assertEqual(json.loads(area.text), original["request"])
+            updated = service.save_request("Notes again", updated["request"], updated["id"], updated["revision"])
+            await settle(pilot, lambda: pane._editor_key == (updated["id"], updated["revision"]))
+            area.load(json.dumps(original["request"], separators=(",", ":")))
+            await settle(pilot, lambda: not pane.editor_dirty())
+            self.assertFalse(pane.editor_dirty())
+            self.assertEqual(app.db.sender_request(original["id"]), updated)
+            self.assertNotIn("Changed since this run", rendered())
+
+            area.focus()
+            await pilot.press("ctrl+r")
+            await settle(pilot, lambda: pane.selected() is not None and pane.selected()["name"] == "Notes again copy")
+            self.assertEqual(pane.selected()["name"], "Notes again copy")
+            self.assertEqual(pane.selected()["request"], original["request"])
+            self.assertEqual(app.db.sender_request(original["id"]), updated)
+            self.assertEqual(app.db.sender_draft(updated["id"], updated["revision"])[0], invalid)
+
     async def test_format_json_uses_sender_autosave_for_requests_and_drafts(self):
         app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "format-json"),
                                        skip_device_scan=True))
@@ -551,6 +780,35 @@ class SenderUITests(IsolatedAppTestCase):
             self.assertNotEqual(pane.selected()["id"], saved["id"])
             self.assertEqual(app.db.sender_request(saved["id"])["request"], request)
 
+    async def test_duplicate_copies_current_edits_and_does_not_copy_stale_json(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "duplicate-edit"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(130, 42)) as pilot:
+            original = app.sender_service.save_request("Notes", {"operation": "query", "uri": "content://demo/notes",
+                                                                  "projection": ["title"]})
+            app.query_one("#main_tabs").active = "tab_sender"
+            pane = app.query_one(SenderPane)
+            await settle(pilot, lambda: pane._editor_key == (original["id"], original["revision"]))
+            area = pane.editor.area
+            area.focus()
+            with patch("noxen.sender_ui.AUTOSAVE_DELAY", 60):
+                invalid = '{"projection":'
+                area.load(invalid)
+                await pilot.press("ctrl+r")
+                self.assertEqual(area.text, invalid)
+                self.assertEqual(len(app.db.sender_requests()), 1)
+                self.assertEqual(app.db.sender_draft(original["id"], original["revision"])[0], invalid)
+
+                edited = {**original["request"], "projection": ["body"]}
+                area.load(json.dumps(edited))
+                await pilot.pause()
+                self.assertEqual(app.db.sender_request(original["id"]), original)
+                await pilot.press("ctrl+r")
+                await settle(pilot, lambda: pane.selected() is not None and pane.selected()["name"] == "Notes copy")
+                self.assertEqual(pane.selected()["name"], "Notes copy")
+                self.assertEqual(pane.selected()["request"], edited)
+                self.assertEqual(app.db.sender_request(original["id"])["request"], edited)
+
     async def test_request_json_is_edited_in_place_with_completion_and_sent(self):
         with tempfile.TemporaryDirectory() as directory:
             app = NoxenApp(SimpleNamespace(project=None, new_project=directory + "/sender", skip_device_scan=True))
@@ -617,7 +875,7 @@ class SenderUITests(IsolatedAppTestCase):
                                                      "extras": {"tok": {"type": "String", "value": ""}}})
                 self.assertFalse(pane.editor_dirty())
 
-                # A request changed elsewhere is shown as changed; text here that never became valid is dropped.
+                # A concurrent update is shown while the invalid local edit is kept for recovery.
                 area.focus()
                 area.move_cursor(area.document.end)
                 await pilot.press("x")
@@ -627,6 +885,7 @@ class SenderUITests(IsolatedAppTestCase):
                 pane.refresh_sender()
                 await settle(pilot, lambda: pane._editor_key == (updated["id"], updated["revision"]))
                 self.assertIn("from.elsewhere", area.text)
+                self.assertTrue(any(text.endswith("x") for _, _, _, text in app.db.sender_recovered_drafts()))
                 self.assertFalse(pane.editor_dirty())
                 self.assertEqual(service.db.sender_request(first["id"])["request"]["intent"]["action"], "from.elsewhere")
                 # While the editor still shows another request, saving or sending does nothing.
@@ -636,6 +895,7 @@ class SenderUITests(IsolatedAppTestCase):
                 self.assertIsNone(pane.save_editor())
                 pane.select_request(first["id"])
                 await settle(pilot, lambda: not send_button.disabled)
+                self.assertTrue(pane.editor_matches_selection())
 
                 # Send validates the visible text even before autosave can run.
                 before = service.db.sender_request(first["id"])

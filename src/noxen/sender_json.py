@@ -15,10 +15,12 @@ from noxen.sender import (
 INDENT = "    "
 MAX_FORMAT_DEPTH = 256
 SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
-FOLD = re.compile(r"([\{\[])⋯([₀-₉]+)[\}\]]")
+FOLD_DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+BRACKET_PAIRS = {"{": "}", "[": "]"}
+NEWLINE = re.compile(r"\r\n|\r|\n")
 TOKEN = re.compile(r"""
-    (?P<fold>[\{\[]⋯[₀-₉]+[\}\]])
-  | (?P<string>"(?:[^"\\\n]|\\.)*"?)
+    (?P<fold>\{⋯[₁-₉][₀-₉]*\}|\[⋯[₁-₉][₀-₉]*\])
+  | (?P<string>"(?:[^"\\\r\n]|\\[^\r\n])*"?)
   | (?P<number>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)
   | (?P<constant>\b(?:true|false|null)\b)
   | (?P<punct>[{}\[\]:,])
@@ -88,7 +90,25 @@ def format_request(request):
     return json.dumps(request, indent=4, ensure_ascii=False)
 
 
+def same_payload(left, right):
+    """Compare JSON values independent of key order, keeping numeric and boolean types distinct."""
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def same_document(left, right):
+    if left == right:
+        return True
+    try:
+        return same_payload(parse(left), parse(right))
+    except ValueError:
+        return False
+
+
 # ---------------------------------------------------------------- tokens
+
+def line_start(text, offset):
+    return max(text.rfind("\n", 0, offset), text.rfind("\r", 0, offset)) + 1
+
 
 def tokens(text):
     """Yield (kind, start, end, text). Strings before a colon are keys."""
@@ -102,7 +122,7 @@ def tokens(text):
 def highlights(text):
     """Per line, (start byte, end byte, name) spans in the form TextArea draws."""
     starts = [0]
-    for match in re.finditer("\n", text):
+    for match in NEWLINE.finditer(text):
         starts.append(match.end())
     result, line = {}, 0
     for kind, start, end, _ in tokens(text):
@@ -362,7 +382,8 @@ def context(text, offset, root="request", operation=None):
             ]
             return result
         # Only an empty request receives the operation template.
-        skeleton = names is OPERATIONS and not set(root) - {"operation"} and re.fullmatch(r'"?[ \t]*\n\s*\}\s*', text[offset:])
+        skeleton = names is OPERATIONS and not set(root) - {"operation"} and re.fullmatch(
+            r'"?[ \t]*(?:\r\n|\r|\n)\s*\}\s*', text[offset:])
         result["options"] = [(name, f'"{name}"' + (OPERATION_SKELETONS[name] if skeleton else "$0")) for name in names]
         if not names and top.bracket == "{":
             if kind in ("request", "provider", "queryArguments"):
@@ -408,8 +429,8 @@ def apply_completion(text, offset, found, snippet):
 
     `$0` marks where the cursor goes; `${text}` leaves `text` selected so typing replaces it.
     """
-    line_start = text.rfind("\n", 0, found["start"]) + 1
-    indent = re.match(r"[ \t]*", text[line_start:]).group()
+    start_of_line = line_start(text, found["start"])
+    indent = re.match(r"[ \t]*", text[start_of_line:]).group()
     end = offset
     if found["quoted"]:
         start = found["start"]
@@ -441,48 +462,67 @@ def _pairs(text):
     """(open, close) offsets of every bracket pair, innermost last for a given position."""
     stack, pairs = [], []
     for _, start, end, value in tokens(text):
-        if value in ("{", "["):
+        if value in BRACKET_PAIRS:
             stack.append(start)
         elif value in ("}", "]") and stack:
-            pairs.append((stack.pop(), end))
+            if BRACKET_PAIRS[text[stack[-1]]] == value:
+                pairs.append((stack.pop(), end))
+            else:
+                stack.clear()
     return pairs
 
 
 def toggle_fold(text, offset, folds):
     """Unfold the marker on the cursor line, or fold the smallest multi-line block around the cursor.
 
-    `folds` maps a marker number to the hidden text and is updated in place.
+    `folds` keeps hidden text for both current markers and markers in undo history.
     Returns (text, cursor offset), or None when there is nothing to do.
     """
-    line_start = text.rfind("\n", 0, offset) + 1
-    line_end = text.find("\n", offset)
-    line_end = len(text) if line_end < 0 else line_end
-    markers = list(FOLD.finditer(text, line_start, line_end))
-    if markers:
-        marker = min(markers, key=lambda match: abs(match.start() - offset))
-        number = _number(marker.group(2))
-        hidden = folds.pop(number, None)
+    start_of_line = line_start(text, offset)
+    newline = NEWLINE.search(text, offset)
+    end_of_line = newline.start() if newline else len(text)
+    markers = [match for match in TOKEN.finditer(text) if match.lastgroup == "fold"]
+    on_line = [match for match in markers if start_of_line <= match.start() < end_of_line]
+    if on_line:
+        marker = min(on_line, key=lambda match: max(match.start() - offset, offset - match.end() + 1, 0))
+        hidden = _fold_text(marker, folds)
         if hidden is None:
             return None
         return text[:marker.start()] + hidden + text[marker.end():], marker.start() + 1
-    blocks = [(start, end) for start, end in _pairs(text) if "\n" in text[start:end] and text[:start].strip()]
+    blocks = [(start, end) for start, end in _pairs(text)
+              if NEWLINE.search(text, start, end) and text[:start].strip()]
     # A block that opens on this line is the one meant; otherwise the smallest one around the cursor.
-    opening = [pair for pair in blocks if line_start <= pair[0] < line_end]
+    opening = [pair for pair in blocks if start_of_line <= pair[0] < end_of_line]
     around = [pair for pair in blocks if pair[0] <= offset <= pair[1]]
     if not opening and not around:
         return None
     start, end = min(opening, key=lambda pair: pair[0]) if opening else max(around, key=lambda pair: pair[0])
-    # Never reuse a number that is still written somewhere, e.g. in text pasted from another request.
-    written = [_number(match.group(2)) for match in FOLD.finditer(text)]
-    number = max([*folds, *written], default=0) + 1
-    folds[number] = text[start:end]
-    closer = "}" if text[start] == "{" else "]"
-    marker = f"{text[start]}⋯{str(number).translate(SUBSCRIPT)}{closer}"
+    hidden = text[start:end]
+    number = next((key for key, value in folds.items() if value == hidden), None)
+    if number is None:
+        # A pasted marker without a known value must not acquire a new meaning.
+        written = {_fold_number(match) for match in markers}
+        number = max(folds, default=0) + 1
+        while number in written:
+            number += 1
+        folds[number] = hidden
+    marker = f"{text[start]}⋯{str(number).translate(SUBSCRIPT)}{BRACKET_PAIRS[text[start]]}"
     return text[:start] + marker + text[end:], start
 
 
-def _number(subscript):
-    return int(subscript.translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")))
+def _fold_number(match):
+    # IDs are local to one editor document. Refuse oversized pasted IDs before int().
+    if match.end() - match.start() > 12:  # Nine digits plus the brackets and ellipsis.
+        return None
+    return int(match.group()[2:-1].translate(FOLD_DIGITS))
+
+
+def _fold_text(match, folds):
+    hidden = folds.get(_fold_number(match))
+    marker = match.group()
+    if hidden and hidden.startswith(marker[0]) and hidden.endswith(marker[-1]):
+        return hidden
+    return None
 
 
 def expand(text, folds, _open=()):
@@ -493,27 +533,29 @@ def expand(text, folds, _open=()):
     def restore(match):
         if match.lastgroup != "fold":
             return match.group()
-        number = _number(FOLD.fullmatch(match.group()).group(2))
-        if number not in folds or number in _open:  # Unknown, or a marker inside its own content.
+        number = _fold_number(match)
+        hidden = _fold_text(match, folds)
+        if hidden is None or number in _open:
             return match.group()
-        return expand(folds[number], folds, (*_open, number))
+        return expand(hidden, folds, (*_open, number))
     return TOKEN.sub(restore, text)
+
+
+def _trailing_commas(lexemes):
+    """Positions of commas between an existing value and a closing bracket."""
+    for before, comma, after in zip(lexemes, lexemes[1:], lexemes[2:]):
+        if comma[3] == "," and after[3] in ("}", "]") and (
+                before[0] in ("string", "number", "constant") or before[3] in ("}", "]")):
+            yield comma[1]
 
 
 def parse(text, folds=None):
     """Read the editor text as a request object. A trailing comma before a closer is forgiven."""
     full = expand(text, folds or {})
-    cleaned = []
-    for kind, start, end, value in tokens(full):
-        if value in ("}", "]") and cleaned and cleaned[-1][1] == ",":
-            cleaned.pop()
-        cleaned.append((start, value))
     rebuilt, position = [], 0
-    kept = {start for start, _ in cleaned}
-    for kind, start, end, value in tokens(full):
-        rebuilt.append(full[position:start])
-        rebuilt.append(value if start in kept else " ")
-        position = end
+    for comma in _trailing_commas(list(tokens(full))):
+        rebuilt.extend((full[position:comma], " "))
+        position = comma + 1
     rebuilt.append(full[position:])
     def unique_fields(pairs):
         result = {}
@@ -545,11 +587,11 @@ def pretty_json(text, offset):
     """Format validated editor JSON, keeping field order and literal spelling."""
     parse(text)
     lexemes = list(tokens(text))
+    trailing_commas = set(_trailing_commas(lexemes))
     parts, depth, length, cursor = [], 0, 0, None
     previous = None
-    for index, (_, start, end, value) in enumerate(lexemes):
-        following = lexemes[index + 1][3] if index + 1 < len(lexemes) else None
-        if value == "," and following in ("}", "]"):
+    for _, start, end, value in lexemes:
+        if start in trailing_commas:
             continue  # The editor accepts trailing commas. Emit standard JSON.
         if value in ("}", "]"):
             depth -= 1

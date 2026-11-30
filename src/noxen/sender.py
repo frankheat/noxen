@@ -273,11 +273,11 @@ def validate_request(raw, *, for_execution=False):
     return ordered_provider_request(value) if operation in PROVIDER_OPERATIONS else value
 
 
-def render_sender_detail(record, current_revision=None, *, view="summary"):
+def render_sender_detail(record, current_revision=None, *, view="summary", request_changed=None):
     """Match noxen's section headings and aligned label/value details.
 
-    A run shows its result first. Details includes the sent request if its
-    revision changed.
+    A run shows its result first. Details includes the sent request when
+    the caller reports a change.
     """
     from rich.text import Text
     from rich.pretty import Pretty
@@ -325,8 +325,9 @@ def render_sender_detail(record, current_revision=None, *, view="summary"):
         rows.append(("Sender crash", f"#{record['senderCrashId']}"))
     if (record.get("activityContext") or {}).get("state") == "background":
         rows.append(("Sender at dispatch", "Background process · Android may block the launch"))
-    changed = current_revision is not None and record["revision"] != current_revision
-    if changed and view != "details":
+    if request_changed is None:
+        request_changed = current_revision is not None and record["revision"] != current_revision
+    if request_changed and view != "details":
         rows.append(("Request", "Changed since this run · See Details for the request as sent"))
     if view == "summary":
         return Group(section("RESULT", rows + fields),
@@ -347,9 +348,8 @@ def render_sender_detail(record, current_revision=None, *, view="summary"):
         sender.append(section("SENDER PERMISSIONS", [("Granted" if p["granted"] else "Not granted", p["name"])
                                                      for p in identity["permissions"]]))
     outcome.extend(sender)
-    if changed:
+    if request_changed:
         outcome.append(Text("The request has changed since this run. It was sent as:\n", style="dim"))
-    if changed:
         outcome.extend([*described, *arguments])
     return Group(*outcome)
 

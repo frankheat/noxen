@@ -179,7 +179,7 @@ class SenderService:
             if error:
                 self.error = f"Sender detach failed: {error}"
 
-    def save_request(self, name, request, request_id=None, revision=0, *, preserve_draft=False):
+    def save_request(self, name, request, request_id=None, revision=0, *, consume_draft=False, draft=None):
         if not isinstance(name, str) or not name.strip() or len(name) > 200 or not name.isprintable():
             raise SenderError("Request name must contain 1–200 printable characters")
         # An empty request is a new one whose operation is still to be chosen. It cannot be sent.
@@ -191,7 +191,8 @@ class SenderService:
         elif type(revision) is not int or revision < 1:
             raise SenderError("Existing requests require their current revision")
         try:
-            revision = self.db.save_sender_request(request_id, revision, name, valid, preserve_draft=preserve_draft)
+            revision = self.db.save_sender_request(request_id, revision, name, valid,
+                                                   consume_draft=consume_draft, draft=draft)
         except ValueError as error:
             raise SenderError(str(error)) from None
         self.version += 1
@@ -200,12 +201,12 @@ class SenderService:
     def remove_request(self, request_id, revision):
         self.remove_requests([(request_id, revision)])
 
-    def remove_requests(self, requests):
+    def remove_requests(self, requests, *, recover_drafts=True):
         request_ids = {request_id for request_id, _ in requests}
         if self.active_run is not None and self.get_run(self.active_run)["request_id"] in request_ids:
             raise SenderError("Wait for the active run to finish before closing its request")
         try:
-            self.db.remove_sender_requests(requests)
+            self.db.remove_sender_requests(requests, recover_drafts=recover_drafts)
         except ValueError as error:
             raise SenderError(str(error)) from None
         for run_id, run in list(self.unsaved.items()):

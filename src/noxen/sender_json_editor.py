@@ -1,10 +1,15 @@
 """A JSON editor for Sender requests: colours, auto-pairing, completion and folding."""
 
+import re
+
 from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.document._document import Document, EditResult
+from textual.document._document_navigator import DocumentNavigator
+from textual.document._wrapped_document import WrappedDocument
 from textual.widgets import Label, OptionList, TextArea
 from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection, TextAreaTheme
@@ -12,6 +17,7 @@ from textual.widgets.text_area import Selection, TextAreaTheme
 from noxen import sender_json
 
 PAIRS = {"{": "}", "[": "]", '"': '"'}
+EXTRA_LINE_BREAKS = re.compile(r"[\v\f\x1c-\x1e\x85\u2028\u2029]")
 PALETTES = {
     True: {"key": "#7fd6c2", "string": "#e7be42", "number": "#c9a0ff", "constant": "#ff9d7a",
            "punct": "#8a918e", "fold": "#0e1412 on #7fd6c2", "word": "#e8efec"},
@@ -32,6 +38,33 @@ class CompletionList(OptionList):
     """Suggestions under the cursor. The editor keeps the focus and drives the highlight."""
 
     can_focus = False
+
+
+class JsonDocument(Document):
+    """Keep characters that Python's splitlines treats as extra line boundaries."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        if EXTRA_LINE_BREAKS.search(text):
+            self.lines[:] = sender_json.NEWLINE.split(text)
+
+    def replace_range(self, start, end, text):
+        if not EXTRA_LINE_BREAKS.search(text):
+            return super().replace_range(start, end, text)
+
+        top, bottom = sorted((start, end))
+        top_row, top_column = top
+        bottom_row, bottom_column = bottom
+        replaced = self.get_text_range(top, bottom)
+        lines = self.lines
+        prefix = lines[top_row][:top_column] if top_row < len(lines) else ""
+        suffix = lines[bottom_row][bottom_column:] if bottom_row < len(lines) else ""
+        inserted = sender_json.NEWLINE.split(text)
+        inserted[0] = prefix + inserted[0]
+        destination = (top_row + len(inserted) - 1, len(inserted[-1]))
+        inserted[-1] += suffix
+        lines[top_row:bottom_row + 1] = inserted
+        return EditResult(destination, replaced)
 
 
 class JsonArea(TextArea):
@@ -72,6 +105,18 @@ class JsonArea(TextArea):
         for line, spans in sender_json.highlights(self.text).items():
             self._highlights[line].extend(spans)
 
+    def _set_document(self, text, language):
+        if language:
+            super()._set_document(text, language)
+            return
+        self._highlight_query = None
+        self.document = JsonDocument(text)
+        self.wrapped_document = WrappedDocument(self.document, tab_width=self.indent_width)
+        self.navigator = DocumentNavigator(self.wrapped_document)
+        self._build_highlight_map()
+        self.move_cursor((0, 0))
+        self._rewrap_and_refresh_virtual_size()
+
     # ------------------------------------------------------------ text
 
     def load(self, text, folds=None):
@@ -82,18 +127,22 @@ class JsonArea(TextArea):
     def full_text(self):
         return sender_json.expand(self.text, self.folds)
 
+    def has_folded_text(self):
+        return bool(self.folds) and self.full_text() != self.text
+
     def offset(self):
         row, column = self.cursor_location
-        return sum(len(line) + 1 for line in self.text.split("\n")[:row]) + column
+        return sum(len(line) for line in self.document.lines[:row]) + row * len(self.document.newline) + column
 
-    def location(self, offset):
-        before = self.text[:offset]
-        return before.count("\n"), len(before) - (before.rfind("\n") + 1)
+    def location(self, offset, text=None):
+        before = (self.text if text is None else text)[:offset]
+        lines = sender_json.NEWLINE.split(before)
+        return len(lines) - 1, len(lines[-1])
 
     def set_text(self, text, offset):
         """Replace the document as one undoable edit and put the cursor at `offset`."""
         self.replace(text, (0, 0), self.document.end)
-        self.move_cursor(self.location(offset))
+        self.move_cursor(self.location(offset, text))
 
     # ------------------------------------------------------------ completion
 
@@ -142,7 +191,7 @@ class JsonArea(TextArea):
         self.close_completions()
         self.set_text(text, offset)
         if selected:
-            self.selection = Selection(self.location(offset), self.location(offset + selected))
+            self.selection = Selection(self.location(offset, text), self.location(offset + selected, text))
         # A snippet that ends inside a value may itself offer names (operation, type).
         self.call_after_refresh(self.show_completions, True if text[offset - 1:offset] == '"' and
                                 self._value_has_choices() else False)
@@ -172,25 +221,32 @@ class JsonArea(TextArea):
             reason = "JSON is nested too deeply" if isinstance(error, RecursionError) else str(error)
             self.notify(f"Could not format JSON: {reason}", severity="warning")
             return
-        self.close_completions()
-        if formatted != self.text:
-            self.history.checkpoint()
-            # Keep the hidden blocks available if Undo restores their markers.
-            self.set_text(formatted, cursor)
-            self.history.checkpoint()
+        self.replace_fold_view(formatted, cursor)
 
     # ------------------------------------------------------------ folding
 
+    def replace_fold_view(self, text, offset):
+        self.close_completions()
+        if sender_json.NEWLINE.sub(self.document.newline, text) == self.text:
+            return
+        self.history.checkpoint()
+        self.set_text(text, offset)
+        self.history.checkpoint()
+
     def action_fold(self):
+        if self.read_only:
+            return
         result = sender_json.toggle_fold(self.text, self.offset(), self.folds)
         if result is not None:
-            self.close_completions()
-            self.set_text(*result)
+            self.replace_fold_view(*result)
 
     def action_unfold_all(self):
-        offset = self.offset()
-        self.set_text(self.full_text(), min(offset, len(self.full_text())))
-        self.folds.clear()
+        if self.read_only:
+            return
+        full = self.full_text()
+        if full != self.text:
+            prefix = sender_json.expand(self.text[:self.offset()], self.folds)
+            self.replace_fold_view(full, min(len(prefix), len(full)))
 
     # ------------------------------------------------------------ keys
 
@@ -227,7 +283,7 @@ class JsonArea(TextArea):
         """Brackets and quotes come in pairs; Enter keeps the indentation and opens a block."""
         text, offset = self.text, self.offset()
         before, after = text[offset - 1:offset], text[offset:offset + 1]
-        line_start = text.rfind("\n", 0, offset) + 1
+        line_start = sender_json.line_start(text, offset)
         indent = text[line_start:offset]
         indent = indent[:len(indent) - len(indent.lstrip(" "))]
         char = event.character

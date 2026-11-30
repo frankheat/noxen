@@ -1,6 +1,7 @@
 import json
 import unittest
 
+from textual import events
 from textual.app import App
 
 from noxen.sender import OPERATIONS, validate_request
@@ -198,7 +199,11 @@ class SenderJsonTests(unittest.TestCase):
         self.assertEqual(expand(outer, folds), text)
         opened, cursor = toggle_fold(outer, outer.index("⋯"), folds)
         self.assertEqual(opened, inner)
-        self.assertEqual(list(folds), [1])
+        self.assertEqual(list(folds), [1, 2])  # Undo may restore the outer marker.
+
+        folded_again, _ = toggle_fold(opened, opened.index('"intent"'), folds)
+        self.assertEqual(folded_again, outer)
+        self.assertEqual(list(folds), [1, 2])  # An identical block can reuse its number.
         self.assertIsNone(toggle_fold('{"a": 1}', 3, {}))  # Nothing spans several lines.
         self.assertIsNone(toggle_fold(text, 0, {}))        # The request itself stays open.
 
@@ -208,7 +213,39 @@ class SenderJsonTests(unittest.TestCase):
         folded, cursor = toggle_fold(text, text.index('"a"'), folds)
         self.assertEqual(list(folds), [2])  # 1 is still written in the text, so it is not reused.
         self.assertEqual(expand(folded, folds), text)
-        self.assertEqual(expand("{⋯₁}", {1: "[{⋯₁}]"}), "[{⋯₁}]")  # Even a corrupt table cannot loop.
+        self.assertEqual(expand("{⋯₁}", {1: '{"self":{⋯₁}}'}), '{"self":{⋯₁}}')
+
+    def test_invalid_markers_remain_invalid_with_matching_numbers_in_storage(self):
+        for marker in ("[⋯₁}", "{⋯₁]", "[⋯₁]", "{⋯₀₁}", "{⋯" + "₁" * 4500 + "}"):
+            with self.subTest(marker=marker[:16]):
+                text = '{"value":' + marker + '}'
+                folds = {1: '{"key":1}'}
+                self.assertEqual(expand(text, folds), text)
+                self.assertIsNone(toggle_fold(text, 10, folds))
+                with self.assertRaisesRegex(ValueError, "Line 1, column"):
+                    parse(text, folds)
+
+    def test_pasted_large_marker_does_not_raise_the_next_fold_number(self):
+        text = '{\n    "pasted": {⋯₉₉₉₉₉₉₉₉₉},\n    "block": [\n        1\n    ]\n}'
+        folds = {}
+        folded, _ = toggle_fold(text, text.index('"block"'), folds)
+        self.assertIn('"block": [⋯₁]', folded)
+        self.assertEqual(expand(folded, folds), text)
+
+    def test_literal_markers_do_not_reserve_fold_numbers(self):
+        text = '{\n    "note": "{⋯₉}",\n    "block": [\n        1\n    ]\n}'
+        folds = {}
+        folded, _ = toggle_fold(text, text.index('"block"'), folds)
+        self.assertIn('"block": [⋯₁]', folded)
+        self.assertEqual(expand(folded, folds), text)
+
+    def test_folding_uses_marker_span_when_two_markers_are_adjacent(self):
+        text = '{"items":[{⋯₁₂₃₄₅},{⋯₂}]}'
+        folds = {12345: '{"first":1}', 2: '{"second":2}'}
+        for offset in range(text.index("{⋯"), text.index("},{") + 1):
+            with self.subTest(offset=offset):
+                opened, _ = toggle_fold(text, offset, folds)
+                self.assertEqual(opened, '{"items":[{"first":1},{⋯₂}]}')
 
     def test_parse_forgives_trailing_commas_and_reports_the_line(self):
         self.assertEqual(parse('{"a": [1, 2,], "b": {"c": "x,}",},}'), {"a": [1, 2], "b": {"c": "x,}"}})
@@ -216,6 +253,17 @@ class SenderJsonTests(unittest.TestCase):
             parse('{"a": 1\n "b": }')
         with self.assertRaisesRegex(ValueError, "JSON object"):
             parse("[1]")
+
+    def test_commas_without_an_existing_value_are_not_normalized(self):
+        for text in ('{,}', '{"a":{ , }}', '{"a":[,]}', '{"a":[1,,]}', '{"a":,}', '{"a":1,,}'):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, "Line 1, column"):
+                    parse(text)
+                with self.assertRaisesRegex(ValueError, "Line 1, column"):
+                    pretty_json(text, 0)
+
+        text = '{"a":[false, null, {}, [],], "b":{"c":true,},}'
+        self.assertEqual(json.loads(pretty_json(text, 0)[0]), parse(text))
 
     def test_parse_rejects_duplicate_fields_and_nonfinite_numbers(self):
         for text in ('{"operation":"query","operation":"getType"}', r'{"values":{"x":1,"\u0078":2}}'):
@@ -263,6 +311,155 @@ class SenderJsonTests(unittest.TestCase):
 
 
 class SenderFlagEditorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_json_editor_preserves_unicode_separators_on_load_paste_and_undo(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        app = EditorApp()
+        async with app.run_test() as pilot:
+            editor = app.query_one(JsonRequestEditor).area
+            value = "a\u2028b\u2029c\x85d"
+            request = {"value": value}
+            text = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+            editor.load(text)
+            self.assertEqual(editor.text, text)
+            self.assertEqual(editor.document.line_count, 1)
+
+            editor.focus()
+            await pilot.press("alt+f")
+            self.assertEqual(parse(editor.text), request)
+            self.assertEqual(editor.document.line_count, 3)
+
+            editor.load("{\r\n}")
+            editor.move_cursor((0, 1))
+            await pilot.pause()
+            app.post_message(events.Paste('\r\n    "value": "' + value + '"'))
+            await pilot.pause()
+            self.assertEqual(parse(editor.text), request)
+            self.assertEqual(editor.document.line_count, 3)
+            self.assertEqual(editor.document.newline, "\r\n")
+            self.assertEqual(editor.cursor_location, (1, len('    "value": "' + value + '"')))
+            await pilot.press("ctrl+z")
+            self.assertEqual(editor.text, "{\r\n}")
+            await pilot.press("ctrl+y")
+            self.assertEqual(parse(editor.text), request)
+
+            invalid = '{"value":"one\v two"}'
+            editor.load(invalid)
+            self.assertEqual(editor.text, invalid)
+            with self.assertRaises(ValueError):
+                parse(editor.text)
+
+    async def test_editor_commands_keep_positions_with_windows_and_cr_line_endings(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test() as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            for newline in ("\n", "\r\n", "\r"):
+                with self.subTest(newline=newline):
+                    request = newline.join(("{", '    "name":"value",', '    "items":[', "        1", "    ]", "}"))
+                    editor.load(request)
+                    editor.focus()
+                    editor.move_cursor((1, 13))
+                    self.assertEqual(editor.text[editor.offset()], "a")
+                    self.assertTrue(editor._highlights[1])
+                    await pilot.press("alt+f")
+                    self.assertEqual(editor.cursor_location, (1, 14))
+                    self.assertEqual(editor.text[editor.offset()], "a")
+                    self.assertEqual(editor.document.newline, newline)
+                    await pilot.press("alt+f", "ctrl+z")
+                    self.assertEqual(editor.text, request)
+
+                    editor.move_cursor((2, 5))
+                    await pilot.press("ctrl+o")
+                    self.assertIn("[⋯₁]", editor.text)
+                    await pilot.press("ctrl+n")
+                    self.assertEqual(editor.text, request)
+
+                    editor.load(newline.join(("{", '    "operation": ""', "}")))
+                    editor.move_cursor((1, len('    "operation": "')))
+                    await pilot.press("q", "u", "enter")
+                    self.assertEqual(parse(editor.text)["uri"], "content://")
+                    self.assertTrue(editor.text[:editor.offset()].endswith('"content://'))
+
+    async def test_shortcuts_leave_malformed_json_and_fold_markers_intact(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test() as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            for value in ("[,]", "[⋯₁}", "[⋯₁]", "{⋯" + "₁" * 4500 + "}"):
+                with self.subTest(value=value[:16]):
+                    text = '{"values":' + value + '}'
+                    editor.load(text, {1: '{"key":1}'})
+                    editor.focus()
+                    editor.move_cursor((0, 10))
+                    await pilot.press("ctrl+o", "ctrl+n", "alt+f")
+                    self.assertEqual(editor.text, text)
+                    self.assertEqual(editor.folds, {1: '{"key":1}'})
+
+            editor.load('{"values":[1,]}')
+            await pilot.press("alt+f")
+            self.assertEqual(json.loads(editor.text), {"values": [1]})
+
+    async def test_folds_survive_undo_and_redo_across_editor_commands(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test() as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            folded = '{\n    "literal": "{⋯₁}",\n    "block": {⋯₂}\n}'
+            hidden = {1: '[42]', 2: '{"items":[⋯₁]}'}
+            expected = parse(folded, hidden)
+            for key in ("ctrl+o", "ctrl+n", "alt+f"):
+                with self.subTest(key=key):
+                    editor.load(folded, hidden)
+                    editor.focus()
+                    editor.move_cursor(editor.location(folded.rindex("⋯")))
+                    await pilot.press(key)
+                    opened = editor.text
+                    self.assertNotEqual(opened, folded)
+                    self.assertEqual(parse(editor.full_text()), expected)
+                    self.assertEqual(editor.has_folded_text(), key == "ctrl+o")
+                    if key != "ctrl+o":
+                        await pilot.press("ctrl+n")  # An already expanded document adds no undo step.
+                    await pilot.press("ctrl+z")
+                    self.assertEqual(editor.text, folded)
+                    self.assertEqual(parse(editor.full_text()), expected)
+                    await pilot.press("ctrl+y")
+                    self.assertEqual(editor.text, opened)
+                    self.assertEqual(parse(editor.full_text()), expected)
+
+    async def test_fold_shortcut_only_unfolds_markers_outside_json_strings(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test() as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            for marker, hidden in (("{⋯₁}", '{"key":1}'), ("[⋯₁]", '["value"]')):
+                with self.subTest(marker=marker):
+                    note = json.dumps(f'quoted "{marker}"', ensure_ascii=False)
+                    line = f'    {note}: {note}'
+                    for gap in (',\n', ', '):
+                        folded = "{\n" + line + gap + '"block": ' + marker + "\n}"
+                        editor.load(folded, {1: hidden})
+                        editor.focus()
+                        editor.move_cursor(editor.location(folded.index(marker)))
+                        if gap.endswith("\n"):
+                            await pilot.press("ctrl+o")
+                            self.assertEqual(editor.text, folded)
+                            self.assertEqual(editor.folds, {1: hidden})
+                            editor.move_cursor(editor.location(folded.rindex(marker)))
+                        await pilot.press("ctrl+o")
+                        self.assertEqual(editor.text, "{\n" + line + gap + '"block": ' + hidden + "\n}")
+                        self.assertEqual(json.loads(editor.text)["block"], json.loads(hidden))
+
     async def test_format_shortcut_preserves_folded_text_and_supports_undo(self):
         class EditorApp(App):
             def compose(self):
