@@ -1,6 +1,9 @@
+import errno
 import os
 import sys
+from contextlib import suppress
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 APP_NAME = "noxen"
@@ -85,7 +88,10 @@ def load_settings(path: str | Path | None = None) -> dict:
 
 
 def save_settings(settings: dict, path: str | Path | None = None):
-    path = Path(path) if path is not None else settings_file_path()
+    # Replace the target file, preserving any symlink used to share settings.
+    path = Path(os.path.realpath(path if path is not None else settings_file_path()))
+    if path.is_symlink():
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), path)
     settings = {**DEFAULT_SETTINGS, **settings}
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -96,5 +102,13 @@ def save_settings(settings: dict, path: str | Path | None = None):
         f"cursor_previews={'on' if settings['cursor_previews'] else 'off'}",
         f"theme={settings['theme']}",
     ]
-    with path.open("w") as f:
-        f.write("\n".join(lines) + "\n")
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+            temporary_path = Path(file.name)
+            file.write("\n".join(lines) + "\n")
+        temporary_path.replace(path)
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink()

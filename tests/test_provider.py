@@ -643,6 +643,14 @@ class ProviderUITests(IsolatedAppTestCase):
                 self.assertEqual(values, [True])
                 self.assertTrue(load_settings()["cursor_previews"])
                 self.assertIs(app.frida_session, session)
+
+                app.query_one("#settings_cursor_previews", Switch).value = False
+                app.query_one("#settings_depth_input").focus()
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+                self.assertEqual(values, [True, False])
+                self.assertFalse(load_settings()["cursor_previews"])
+                self.assertIs(app.frida_session, session)
             finally:
                 session._script = session._provider_script = None
 

@@ -2,8 +2,9 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from textual.widgets import Select, TabbedContent
+from textual.widgets import Input, Label, Select, Switch, TabbedContent
 
 from tests.ui_test_case import IsolatedAppTestCase
 
@@ -69,6 +70,55 @@ class ThemePaletteTests(unittest.TestCase):
 
 
 class ThemeRuntimeTests(IsolatedAppTestCase):
+    async def test_settings_submit_validates_and_saves_the_entire_form(self):
+        for submit_with_enter in (True, False):
+            with self.subTest(submit_with_enter=submit_with_enter):
+                self.settings_path.unlink(missing_ok=True)
+                previous = load_settings()
+                app = NoxenApp(SimpleNamespace(
+                    project=None, new_project=str(self.settings_path.parent / f"settings-{submit_with_enter}"),
+                    skip_device_scan=True,
+                ))
+                async with app.run_test(size=(120, 40)) as pilot:
+                    await pilot.click("#--content-tab-tab_settings")
+                    depth = app.query_one("#settings_depth_input", Input)
+                    depth_error = app.query_one("#settings_depth_error", Label)
+                    app.query_one("#settings_theme", Select).value = LIGHT_THEME
+                    app.query_one("#settings_intercept", Switch).value = False
+                    app.query_one("#settings_stack", Switch).value = True
+                    app.query_one("#settings_cursor_previews", Switch).value = True
+
+                    async def submit():
+                        if submit_with_enter:
+                            depth.focus()
+                            await pilot.press("enter")
+                        else:
+                            await pilot.click("#settings_save")
+                        await pilot.pause()
+
+                    depth.value = "0"
+                    await submit()
+                    self.assertTrue(depth_error.display)
+                    self.assertFalse(self.settings_path.exists())
+
+                    depth.value = "32"
+                    with patch("noxen.app.save_settings", side_effect=PermissionError("read only")), \
+                            patch.object(app, "notify") as notify, self.assertLogs("noxen.app", "WARNING"):
+                        await submit()
+                    notify.assert_called_once_with("Unable to save settings", severity="error", timeout=3)
+                    self.assertFalse(depth_error.display)
+                    self.assertEqual(app._settings, previous)
+                    self.assertEqual(app.theme, DARK_THEME)
+                    self.assertFalse(self.settings_path.exists())
+
+                    await submit()
+                    self.assertEqual(load_settings(), {
+                        "stack": True, "stack_depth": 32, "intercept": False,
+                        "cursor_previews": True, "theme": LIGHT_THEME,
+                    })
+                    self.assertEqual(app._settings, load_settings())
+                    self.assertEqual(app.theme, LIGHT_THEME)
+
     async def test_save_theme_applies_it_and_restores_it_in_a_new_project(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = SimpleNamespace(

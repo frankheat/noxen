@@ -191,6 +191,36 @@ class SettingsTests(unittest.TestCase):
                 },
             )
 
+    def test_failed_settings_replacement_keeps_previous_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.txt"
+            save_settings({"theme": LIGHT_THEME}, path)
+            original = path.read_bytes()
+            with patch.object(Path, "replace", side_effect=PermissionError("read only")):
+                with self.assertRaises(PermissionError):
+                    save_settings({"theme": DARK_THEME}, path)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_saving_settings_respects_symlinks_and_reports_cycles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.txt"
+            target = Path(tmp) / "shared.txt"
+            try:
+                path.symlink_to(target.name)
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are unavailable")
+            save_settings({"theme": LIGHT_THEME}, path)
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(load_settings(target)["theme"], LIGHT_THEME)
+
+            path.unlink()
+            path.symlink_to(path.name)
+            with self.assertRaises(OSError):
+                save_settings({"theme": DARK_THEME}, path)
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(load_settings(target)["theme"], LIGHT_THEME)
+
     def test_load_settings_ignores_invalid_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "settings.txt")

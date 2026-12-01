@@ -908,38 +908,44 @@ class NoxenApp(App):
             self.push_screen(StackModal(self._history_show_stack, self._history_stack_depth, _on_stack_confirm))
             return
         elif event.button.id == "settings_save":
-            try:
-                depth = int(self.query_one("#settings_depth_input", Input).value.strip())
-                if depth < 1:
-                    raise ValueError
-            except ValueError:
-                self._show_settings_depth_error(True)
-                return
-            self._show_settings_depth_error(False)
-            theme = self.query_one("#settings_theme", Select).value
-            settings = {
-                **self._settings,
-                "stack_depth": depth,
-                "intercept": self.query_one("#settings_intercept", Switch).value,
-                "stack": self.query_one("#settings_stack", Switch).value,
-                "cursor_previews": self.query_one("#settings_cursor_previews", Switch).value,
-                "theme": theme,
-            }
-            try:
-                save_settings(settings)
-            except OSError:
-                LOGGER.warning("Unable to save settings", exc_info=True)
-                self.notify("Unable to save settings", severity="error", timeout=3)
-                return
-            self._settings = settings
-            self._apply_theme(theme)
-            session = self.frida_session
-            if session is None:
-                self.notify("Settings saved", severity="information", timeout=2)
-            else:
-                event.button.disabled = True
-                self._apply_cursor_preview_setting(session, settings["cursor_previews"], event.button)
+            self._save_startup_settings()
+
+    def _save_startup_settings(self):
+        button = self.query_one("#settings_save", Button)
+        if button.disabled:
             return
+
+        try:
+            depth = int(self.query_one("#settings_depth_input", Input).value.strip())
+            if depth < 1:
+                raise ValueError
+        except ValueError:
+            self._show_settings_depth_error(True)
+            return
+        self._show_settings_depth_error(False)
+        settings = {
+            **self._settings,
+            "stack_depth": depth,
+            "intercept": self.query_one("#settings_intercept", Switch).value,
+            "stack": self.query_one("#settings_stack", Switch).value,
+            "cursor_previews": self.query_one("#settings_cursor_previews", Switch).value,
+            "theme": self.query_one("#settings_theme", Select).value,
+        }
+        try:
+            save_settings(settings)
+        except OSError:
+            LOGGER.warning("Unable to save settings", exc_info=True)
+            self.notify("Unable to save settings", severity="error", timeout=3)
+            return
+
+        self._settings = settings
+        self._apply_theme(settings["theme"])
+        session = self.frida_session
+        if session is None:
+            self.notify("Settings saved", severity="information", timeout=2)
+        else:
+            button.disabled = True
+            self._apply_cursor_preview_setting(session, settings["cursor_previews"], button)
 
     @work()
     async def _apply_cursor_preview_setting(self, session, enabled, button: Button):
@@ -2844,21 +2850,10 @@ class NoxenApp(App):
             self._refresh_info_components()
             return
 
-    def on_input_submitted(self, event: Input.Submitted):
-        inp_id = getattr(event.input, "id", None)
-
-        if inp_id == "settings_depth_input":
-            try:
-                val = int(event.value.strip())
-                if val < 1:
-                    raise ValueError
-                self._settings["stack_depth"] = val
-                save_settings(self._settings)
-                self._show_settings_depth_error(False)
-            except ValueError:
-                self._show_settings_depth_error(True)
-            return
-
+    @on(Input.Submitted, "#settings_depth_input")
+    def _submit_startup_settings(self, event: Input.Submitted):
+        event.stop()
+        self._save_startup_settings()
 
     def _handle_intercept_command(self, parts, write_fn):
         parsed = parse_intercept_command(parts)
