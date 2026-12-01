@@ -29,6 +29,34 @@ async def settle(pilot, condition, timeout=5.0):
 
 
 class SenderUITests(IsolatedAppTestCase):
+    async def test_sender_load_does_not_publish_after_a_child_is_unmounted(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "sender-close"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            pane = app.query_one(SenderPane)
+            await settle(pilot, lambda: pane._rows_loaded)
+            app.sender_service.save_request("Saved", {"operation": "sendBroadcast", "intent": {}})
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def delay_tabs():
+                entered.set()
+                await release.wait()
+
+            with patch.object(pane, "show_tabs", side_effect=delay_tabs):
+                signature = (app.sender_service.version, pane._selected_id, None)
+                pane._signature = signature
+                pane._load_generation += 1
+                worker = pane.load_rows(signature, pane._load_generation)
+                await asyncio.wait_for(entered.wait(), 5)
+                try:
+                    # The pane still looks mounted while Textual removes individual children.
+                    await pane.query_one("#sender_request_status").remove()
+                    self.assertTrue(pane.is_mounted)
+                finally:
+                    release.set()
+                await asyncio.wait_for(worker.wait(), 5)
+                self.assertIsNone(pane._editor_key)
+
     async def test_tab_switch_saves_then_locks_the_editor_until_the_target_loads(self):
         app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "tab-handoff"),
                                        skip_device_scan=True))

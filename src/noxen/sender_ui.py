@@ -156,7 +156,8 @@ class SenderDraftsModal(ModalScreen):
 
 class SenderResultLog(RichLog):
     def on_resize(self):
-        self.call_after_refresh(self.screen.query_one(SenderPane).render_run_result)
+        if self.is_attached and self.app.is_running:
+            self.call_after_refresh(self.screen.query_one(SenderPane).render_run_result)
 
 
 class SenderPane(Vertical):
@@ -268,6 +269,13 @@ class SenderPane(Vertical):
         self.set_interval(0.3, self.refresh_sender)
         self.refresh_sender()
 
+    def _ui_ready(self) -> bool:
+        # Textual removes children before the pane itself becomes unmounted.
+        return (
+            self.is_attached and self.app.is_running and self.display
+            and bool(self.query("#sender_request_status"))
+        )
+
     def selected(self):
         return next((row for row in self._requests if row["id"] == self._selected_id), None)
 
@@ -352,6 +360,8 @@ class SenderPane(Vertical):
     def on_text_area_changed(self, event):
         """Edits are saved on their own, a moment after typing stops."""
         event.stop()
+        if not self._ui_ready():
+            return
         self.show_editor_state()
         if self._autosave is not None:
             self._autosave.stop()
@@ -359,7 +369,7 @@ class SenderPane(Vertical):
 
     def autosave(self):
         self._autosave = None
-        if self.editor_needs_save():
+        if self._ui_ready() and self.editor_needs_save():
             self.save_editor(quiet=True)
 
     def flush_editor(self):
@@ -542,7 +552,7 @@ class SenderPane(Vertical):
         (tab or self.query_one("#sender_new", Button)).focus()
 
     def refresh_sender(self):
-        if not self.query("#sender_state"):
+        if not self._ui_ready():
             return  # A timer may fire while the pane is being unmounted.
         devices = [(d.name, d.id) for d in self.app._home_devices]
         if devices != self._devices:
@@ -585,7 +595,7 @@ class SenderPane(Vertical):
         version, selected_id, desired_run = signature
 
         def is_current():
-            return generation == self._load_generation and self._signature == signature
+            return generation == self._load_generation and self._signature == signature and self._ui_ready()
 
         try:
             requests = sorted(await sender_io(self.service.db.sender_requests), key=lambda row: row["number"])
@@ -595,7 +605,7 @@ class SenderPane(Vertical):
             run_id = desired_run if desired_run in run_ids else run_ids[0] if run_ids else None
             run = None if run_id is None else await sender_io(self.service.get_run, run_id)
         except Exception as error:
-            if self.is_mounted and is_current():
+            if is_current():
                 if self.editor.area.read_only:
                     self.show_request_status(f"Could not load request: {error}. Retrying…", error=True)
                     def retry():
@@ -606,7 +616,7 @@ class SenderPane(Vertical):
                 else:
                     self.notify(f"Could not read Sender records: {error}", severity="error")
             return
-        if not is_current() or not self.query("#sender_run_older"):
+        if not is_current():
             return  # Superseded, or the pane was closed while the records were read.
         if self.service.version != version:
             self.refresh_sender()
@@ -645,7 +655,7 @@ class SenderPane(Vertical):
             self.refresh_sender()
 
     def render_run_result(self):
-        if self._result_record is None:
+        if self._result_record is None or not self._ui_ready():
             return
         row, run, position, count, same_request = self._result_record
         result_log = self.query_one("#sender_run_detail", RichLog)
@@ -688,8 +698,12 @@ class SenderPane(Vertical):
             self._tab_signature = None
             with self.app.batch_update():
                 await tabs.remove_children(RequestTab)
+                if not self._ui_ready():
+                    return
                 if self._requests:
                     await tabs.mount(*(RequestTab(row) for row in self._requests), before="#sender_new")
+            if not self._ui_ready():
+                return
             self._tab_signature = signature
         for tab in tabs.query(RequestTab):
             tab.set_class(tab.request_id == self._selected_id, "-selected")
@@ -724,14 +738,14 @@ class SenderPane(Vertical):
             def scan():
                 return resolver(device_id, timeout=5).enumerate_applications()
             applications = await sender_io(scan)
-            if generation != self._application_generation:
+            if generation != self._application_generation or not self._ui_ready():
                 return
             self.applications = {f"{a.identifier}:{a.pid}": a for a in applications if a.pid}
             self.query_one("#sender_app", Select).set_options([
                 (f"{a.name} · {a.identifier} · {a.pid}", key)
                 for key, a in sorted(self.applications.items(), key=lambda item: item[1].name.casefold())])
         except Exception as error:
-            if generation == self._application_generation:
+            if generation == self._application_generation and self._ui_ready():
                 self.notify(str(error), severity="error")
 
     @work(group="sender_controls")
