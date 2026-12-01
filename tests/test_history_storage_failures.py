@@ -13,6 +13,7 @@ from noxen.history_table import HistoryTable
 from tests.ui_test_case import IsolatedAppTestCase, SettingsIsolationMixin
 
 from noxen.app import NoxenApp
+from noxen.db import ProjectDB
 from noxen.exporting import write_history_export
 from noxen.frida_session import ModificationResume, SessionConfig
 from noxen.rendering import render_intent_detail
@@ -89,12 +90,35 @@ class HistoryStorageFailureTests(SettingsIsolationMixin, unittest.TestCase):
         """)
         failed = self.capture("FAILED_COMMIT")
         self.assertEqual(failed, -1)
+        self.app._retry_intent_saves()
         self.assertFalse(conn.in_transaction)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM intents").fetchone()[0], 0)
         conn.execute("DROP TRIGGER fail_save")
         saved = self.capture("RECOVERED")
         self.assertEqual(saved, 1)
         self.assertEqual([e["intent"]["action"] for e in self.app.db._load_all()], ["RECOVERED"])
+        self.app._retry_intent_saves()
+        self.app._retry_intent_saves()
+        self.assertEqual([e["intent"]["action"] for e in self.app.db._load_all()], ["RECOVERED", "FAILED_COMMIT"])
+        self.app._on_intercept_display("", failed, "decision-current")
+        self.assertEqual(self.app._current_intercept_id, 2)
+        self.app._on_intent_released(failed, 123)
+        self.app._update_outcome(failed, "dropped")
+        stored = self.app.db._load_all()[-1]
+        self.assertEqual((stored["outcome"], stored["released_at"]), ("dropped", 123))
+        self.assertNotIn("persistence_error", self.app._all_intents[0])
+
+    def test_clear_discards_unsaved_captures_and_updates(self):
+        stored = self.capture("STORED")
+        with patch.object(self.app.db, "update_outcome", side_effect=sqlite3.OperationalError("disk full")):
+            self.app._update_outcome(stored, "dropped")
+        with patch.object(self.app.db, "save_intent", return_value=0):
+            unsaved = self.capture("UNSAVED")
+        self.app.action_clear_history()
+        self.app._update_outcome(unsaved, "forwarded")
+        self.app._retry_intent_saves(final=True)
+        self.assertEqual(self.app.db._load_all(), [])
+        self.assertEqual(self.app._all_intents, [])
 
     def test_unsaved_modifications_and_outcome_stay_in_memory_without_database_updates(self):
         with patch.object(self.app.db, "save_intent", side_effect=sqlite3.OperationalError("read only")):
@@ -115,6 +139,11 @@ class HistoryStorageFailureTests(SettingsIsolationMixin, unittest.TestCase):
         self.assertEqual(entry["original_intent"]["action"], "CURRENT")
         self.assertEqual(entry["outcome"], "modified_forwarded")
         self.assertIsNone(self.app._current_decision_id)
+        self.app._retry_intent_saves()
+        stored = self.app.db._load_all()[0]
+        self.assertEqual(stored["intent"]["action"], "MODIFIED")
+        self.assertEqual(stored["original_intent"]["action"], "CURRENT")
+        self.assertEqual(stored["outcome"], "modified_forwarded")
 
     def test_real_sqlite_update_commit_failures_roll_back(self):
         entry_id = self.capture("CURRENT")
@@ -135,7 +164,8 @@ class HistoryStorageFailureTests(SettingsIsolationMixin, unittest.TestCase):
             (self.app.db.update_capture_metadata, ({"extrasMeta": {"omitted": 20}},)),
         ):
             with self.subTest(update=update.__name__):
-                self.app._persist_history_update(entry_id, update, *args)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    update(entry_id, *args)
                 self.assertFalse(conn.in_transaction)
                 stored = self.app.db._load_all()[0]
                 self.assertIsNone(stored["outcome"])
@@ -159,6 +189,32 @@ class HistoryStorageFailureTests(SettingsIsolationMixin, unittest.TestCase):
         self.assertIn("outdated", entry["persistence_error"])
         self.assertIsNone(self.app._current_decision_id)
         self.assertEqual(self.app.db._load_all()[0]["intent"]["action"], "CURRENT")
+        self.app._on_intent_released(entry_id, 456)
+        self.app._retry_intent_saves()
+        self.app._retry_intent_saves()
+        reopened = ProjectDB(self.app.db.path)
+        self.addCleanup(reopened.close)
+        restored, = reopened.open_existing()
+        self.assertEqual(restored["id"], entry_id)
+        self.assertEqual(restored["intent"]["action"], "MODIFIED")
+        self.assertEqual(restored["original_intent"]["action"], "CURRENT")
+        self.assertEqual((restored["outcome"], restored["released_at"]), ("modified_forwarded", 456))
+        self.assertNotIn("persistence_error", entry)
+
+    def test_retry_returns_without_waiting_for_external_writer_and_restores_timeout(self):
+        with patch.object(self.app.db, "save_intent", return_value=0):
+            self.capture("UNSAVED")
+        conn = self.app.db._conn
+        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        writer = sqlite3.connect(self.app.db.path)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        self.app._retry_intent_saves()
+        self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], timeout)
+        self.assertEqual(self.app.db._load_all(), [])
+        writer.rollback()
+        self.app._retry_intent_saves()
+        self.assertEqual(self.app.db._load_all()[0]["intent"]["action"], "UNSAVED")
 
     def test_filtered_and_observed_events_keep_outcomes_despite_failed_save(self):
         self.app._init_session(SessionConfig(attach_pid=1))
@@ -202,6 +258,31 @@ class HistoryStorageFailureTests(SettingsIsolationMixin, unittest.TestCase):
 
 
 class HistoryStorageFailureUITests(IsolatedAppTestCase):
+    async def test_quit_waits_for_unsaved_history_and_retry_survives_reopen(self):
+        path = str(self.settings_path.parent / "retry-history.noxen")
+        app = NoxenApp(SimpleNamespace(new_project=path, project=None, skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            with patch.object(app.db, "save_intent", side_effect=sqlite3.OperationalError("disk full")):
+                app._on_history_intent(payload("PENDING", required=False), 1)
+            with patch.object(app.db, "retry_intent", side_effect=sqlite3.OperationalError("disk full")):
+                await pilot.press("ctrl+q")
+                for _ in range(50):
+                    if app.screen.query("#recording_message"):
+                        break
+                    await pilot.pause(0.05)
+                self.assertIn("Intent History", str(app.screen.query_one("#recording_message").render()))
+                self.assertEqual(app.db._load_all(), [])
+            app.screen.dismiss(False)
+            for _ in range(50):
+                if not app._pending_intent_saves:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertFalse(app._pending_intent_saves)
+
+        reopened = ProjectDB(path)
+        self.addCleanup(reopened.close)
+        self.assertEqual([entry["intent"]["action"] for entry in reopened.open_existing()], ["PENDING"])
+
     async def test_editor_forward_and_drop_use_the_unsaved_capture(self):
         asyncio.get_running_loop().slow_callback_duration = 1.0
         with tempfile.TemporaryDirectory() as directory:

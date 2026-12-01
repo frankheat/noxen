@@ -110,6 +110,8 @@ class AppLifecycleTests(unittest.TestCase):
         }
         fake_app = SimpleNamespace(
             _all_intents=[first, second],
+            _history_lock=threading.RLock(),
+            _find_intent_entry={1: first, 2: second}.get,
             _edit_mode=False,
             _staged_mods=[],
             _refresh_intercept_display=lambda: None,

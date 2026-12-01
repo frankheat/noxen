@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 
@@ -22,6 +23,7 @@ class ModificationConfirmationTests(unittest.TestCase):
         messages = []
         app = SimpleNamespace(
             db=db, _all_intents=[entry], _history_search_index={},
+            _history_lock=threading.RLock(), _pending_intent_saves={}, _recovered_intent_ids={},
             _staged_mods=[], write_log=messages.append,
             notify=lambda *args, **kwargs: messages.append((args, kwargs)),
             call_from_thread=lambda callback: callback(),
@@ -31,6 +33,7 @@ class ModificationConfirmationTests(unittest.TestCase):
             entry["outcome"] = outcome
             db.update_outcome(intent_id, outcome)
         app._update_outcome = update_outcome
+        app._find_intent_entry = lambda intent_id: NoxenApp._find_intent_entry(app, intent_id)
         app._persist_history_update = lambda *args: NoxenApp._persist_history_update(app, *args)
         return app, entry, messages
 

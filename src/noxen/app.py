@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from datetime import datetime
-from itertools import count
+from itertools import count, islice
 from importlib.metadata import version as pkg_version, PackageNotFoundError
 from pathlib import Path
 
@@ -306,7 +306,9 @@ class NoxenApp(App):
         self.show_stack = self._settings["stack"]
         self.stack_depth = self._settings["stack_depth"]
         self._all_intents = []
-        self._history_lock = threading.Lock()
+        self._history_lock = threading.RLock()
+        self._pending_intent_saves: dict[int, dict] = {}
+        self._recovered_intent_ids: dict[int, int] = {}
         self._unsaved_intent_ids = count(-1, -1)
         self._app_info: dict | None = None
         # Info app table sort (column key, reverse); session-only. Components start by type.
@@ -750,45 +752,35 @@ class NoxenApp(App):
         self._staged_mods.append(mod)
 
     def _finalize_forward(self, intent_id: int | None, resolved_entry: dict | None, mods: list, result=None, *, clear=True) -> None:
-        entry = resolved_entry
-        if entry is not None and not any(saved is entry for saved in self._all_intents):
-            entry = None
-        if entry is None and intent_id is not None:
-            entry = next((e for e in self._all_intents if e["id"] == intent_id), None)
-        if entry is None:
-            if clear:
-                self.call_from_thread(lambda e=resolved_entry: self._clear_intercept_output(e))
-            return
-
         error = None
-        changed = False
-        if mods:
-            report = getattr(result, "report", None)
-            before = copy.deepcopy(entry.get("intent") or {}) if entry else {}
-            actual, changed, error = confirmed_modification(
-                before, report, require_component=any(mod[0] == "component" for mod in mods), mods=mods,
-            )
-            if actual is not None and entry is not None:
-                entry["intent"] = actual
-                if changed:
-                    entry["original_intent"] = before
-                    if self.db and intent_id:
-                        self._persist_history_update(intent_id, self.db.update_modified_intent, before, actual)
-                elif self.db and intent_id:
-                    self._persist_history_update(intent_id, self.db.update_capture_metadata, actual)
-                self._history_search_index[id(entry)] = history_search_text(entry)
+        with self._history_lock:
+            entry = self._find_intent_entry(intent_id)
+            if entry is not None:
+                changed = False
+                if mods:
+                    report = getattr(result, "report", None)
+                    before = copy.deepcopy(entry.get("intent") or {})
+                    actual, changed, error = confirmed_modification(
+                        before, report, require_component=any(mod[0] == "component" for mod in mods), mods=mods,
+                    )
+                    if actual is not None:
+                        entry["intent"] = actual
+                        if changed:
+                            entry["original_intent"] = before
+                            self._persist_history_update(intent_id, self.db.update_modified_intent, before, actual)
+                        else:
+                            self._persist_history_update(intent_id, self.db.update_capture_metadata, actual)
+                        self._history_search_index[id(entry)] = history_search_text(entry)
+                if error:
+                    entry["modification_error"] = error
+                    self._persist_history_update(intent_id, self.db.update_modification_error, error)
+                self._update_outcome(intent_id, "modified_forwarded" if changed else "forwarded")
 
-        outcome = "modified_forwarded" if changed else "forwarded"
-        if entry is not None and error:
-            entry["modification_error"] = error
         if error:
-            if self.db and intent_id:
-                self._persist_history_update(intent_id, self.db.update_modification_error, error)
             self.write_log(log_warning(error, "intercept"))
             self.call_from_thread(lambda message=error: self.notify(
                 message, title="Intent modification warning", severity="warning", timeout=8
             ))
-        self._update_outcome(intent_id, outcome)
         if clear:
             self.call_from_thread(lambda e=resolved_entry: self._clear_intercept_output(e))
 
@@ -1203,6 +1195,7 @@ class NoxenApp(App):
         self.set_interval(HISTORY_REFRESH_INTERVAL, self._do_history_refresh)
         self.set_interval(0.1, self._provider_tick)
         self.set_interval(1, self.provider_service.retry_save)
+        self.set_interval(1, self._retry_intent_saves)
         self.query_one("#btn_read_cursor").display = False
         self._init_info_tab()
         self._update_filter_count()
@@ -2096,46 +2089,86 @@ class NoxenApp(App):
                 db_id = None
                 save_error = error
                 entry["persistence_error"] = (
-                    "Capture not saved to the project; available only in this session. "
-                    "Export History before closing noxen."
+                    "Capture not saved to the project yet. noxen will retry automatically."
                 )
             # Temporary negative IDs cannot collide with SQLite's generated row IDs.
-            entry["id"] = db_id if db_id is not None else next(self._unsaved_intent_ids)
+            entry_id = db_id if db_id is not None else next(self._unsaved_intent_ids)
+            entry["id"] = entry_id
+            if save_error is not None:
+                self._pending_intent_saves[entry_id] = entry
             self._all_intents.append(entry)
             self._history_search_index[id(entry)] = history_search_text(entry)
             self._history_refresh_pending = True
         if save_error is not None:
             self.write_log(log_error(
-                f"History #{entry['id']} not saved: {save_error}. Capture kept in memory; export before closing.",
+                f"History #{entry_id} not saved: {save_error}. noxen will retry automatically.",
                 "history",
             ), notify=True)
-        return entry["id"]
+        return entry_id
+
+    def _find_intent_entry(self, intent_id: int | None):
+        intent_id = self._recovered_intent_ids.get(intent_id, intent_id)
+        return next((entry for entry in reversed(self._all_intents) if entry["id"] == intent_id), None)
 
     def _on_intent_released(self, intent_id: int, milliseconds: int) -> None:
         with self._history_lock:
-            entry = next((e for e in reversed(self._all_intents) if e["id"] == intent_id), None)
+            entry = self._find_intent_entry(intent_id)
             if entry is None:
                 return
             entry["released_at"] = milliseconds
-        self._persist_history_update(intent_id, self.db.update_released_at, milliseconds)
-        with self._history_lock:
+            self._persist_history_update(intent_id, self.db.update_released_at, milliseconds)
             self._history_refresh_pending = True
 
     def _persist_history_update(self, intent_id, update, *args):
-        if intent_id is None or intent_id <= 0:
-            return
-        try:
-            update(intent_id, *args)
-        except Exception as error:
-            entry = next((e for e in self._all_intents if e["id"] == intent_id), None)
-            if entry is not None:
+        with self._history_lock:
+            entry = self._find_intent_entry(intent_id)
+            if entry is None or entry["id"] in self._pending_intent_saves:
+                return
+            row_id = entry["id"]
+            try:
+                update(row_id, *args)
+            except Exception as error:
+                self._pending_intent_saves[row_id] = entry
                 entry["persistence_error"] = (
                     "Latest changes not saved to the project; stored values may be outdated. "
-                    "Export History before closing noxen."
+                    "noxen will retry automatically."
                 )
-            self.write_log(log_error(
-                f"History #{intent_id} update not saved: {error}. Export History before closing.", "history",
-            ), notify=True)
+                self.call_later(self.write_log, log_error(
+                    f"History #{row_id} update not saved: {error}. noxen will retry automatically.",
+                    "history",
+                ), notify=True)
+
+    def _retry_intent_saves(self, *, final=False):
+        if not self._pending_intent_saves or not self._history_lock.acquire(blocking=final):
+            return
+        refresh_intercept = False
+        try:
+            pending = self._pending_intent_saves
+            ids = list(pending) if final else list(islice(pending, 16))
+            for old_id in ids:
+                entry = pending[old_id]
+                try:
+                    row_id = self.db.retry_intent(entry)
+                except Exception:
+                    # Move this capture behind others so one faulty row cannot starve the queue.
+                    pending[old_id] = pending.pop(old_id)
+                    continue
+                if row_id is None:
+                    break
+                del pending[old_id]
+                entry.pop("persistence_error", None)
+                if row_id != old_id:
+                    self._recovered_intent_ids[old_id] = row_id
+                    entry["id"] = row_id
+                if entry is self._current_intercepted_entry:
+                    self._current_intercept_id = row_id
+                    refresh_intercept = True
+                self._history_width_dirty.update((old_id, row_id))
+                self._history_refresh_pending = True
+        finally:
+            self._history_lock.release()
+        if refresh_intercept:
+            self._refresh_intercept_display()
 
     def _do_history_refresh(self):
         """Coalesce visual updates on the UI thread, only while History is visible."""
@@ -2248,7 +2281,9 @@ class NoxenApp(App):
         with self._history_lock:
             changed_ids = self._history_width_dirty
             self._history_width_dirty = set()
-        table.set_entries(filtered, notify=False, changed_ids=changed_ids)
+        table.set_entries(
+            filtered, notify=False, changed_ids=changed_ids, remapped_ids=self._recovered_intent_ids,
+        )
         # Result and detail must agree on the first frame, not after a queued
         # highlight message from the table has made another trip through the UI.
         self._show_history_entry(table.selected_id)
@@ -2305,7 +2340,8 @@ class NoxenApp(App):
         if self._edit_mode and self._current_decision_id != decision_id:
             self._exit_edit_mode()
         if entry is None and entry_id is not None:
-            entry = next((e for e in self._all_intents if e["id"] == entry_id), None)
+            with self._history_lock:
+                entry = self._find_intent_entry(entry_id)
 
         if entry is None:
             self._current_intercept_id = None
@@ -2455,6 +2491,15 @@ class NoxenApp(App):
                     break
                 self.sender_service.retry_save()
             self._stop_observer()
+            self._retry_intent_saves(final=True)
+            while self._pending_intent_saves:
+                exit_anyway = await self.push_screen_wait(RecordingDialog(
+                    f"{len(self._pending_intent_saves)} Intent History entries could not be saved.",
+                    "Exit anyway", "Retry",
+                ))
+                if exit_anyway:
+                    break
+                self._retry_intent_saves(final=True)
             self.provider_service.retry_save(final=True)
             while self.provider_service.unsaved:
                 exit_anyway = await self.push_screen_wait(RecordingDialog(
@@ -2513,6 +2558,8 @@ class NoxenApp(App):
                 self.provider_service.history_cleared()
                 self._history_epoch += 1
                 self._all_intents.clear()
+                self._pending_intent_saves.clear()
+                self._recovered_intent_ids.clear()
                 self._provider_history_entries.clear()
                 self._history_search_index.clear()
                 self._history_width_dirty.clear()
@@ -2969,20 +3016,14 @@ class NoxenApp(App):
             self.write_cmd(f"[bold red]Error: {e}[/bold red]")
 
     def _update_outcome(self, intent_id: int | None, outcome: str) -> None:
-        if intent_id is None:
-            return
-        entry = None
-        for e in self._all_intents:
-            if e["id"] == intent_id:
-                e["outcome"] = outcome
-                entry = e
-                break
-        self._persist_history_update(intent_id, self.db.update_outcome, outcome)
-
-        if entry is not None:
-            with self._history_lock:
-                self._history_width_dirty.add(intent_id)
-                self._history_refresh_pending = True
+        with self._history_lock:
+            entry = self._find_intent_entry(intent_id)
+            if entry is None:
+                return
+            entry["outcome"] = outcome
+            self._persist_history_update(intent_id, self.db.update_outcome, outcome)
+            self._history_width_dirty.add(entry["id"])
+            self._history_refresh_pending = True
 
     def _clear_intercept_output(self, resolved_entry=None):
         # If a new intent arrived before this clear was scheduled,

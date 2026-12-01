@@ -130,13 +130,18 @@ class HistoryTable(ScrollView, can_focus=True):
     def configure_columns(self, columns: list[tuple[str, str, int | None]]) -> None:
         self.columns = {key: HistoryColumn(label, width) for key, label, width in columns}
 
-    def set_entries(self, entries: list[dict], *, notify: bool = True, changed_ids: set[int] | None = None) -> None:
+    def set_entries(
+        self, entries: list[dict], *, notify: bool = True, changed_ids: set[int] | None = None,
+        remapped_ids: dict[int, int] | None = None,
+    ) -> None:
         """Replace the result view, not the underlying captured events."""
         old_row = self.cursor_row
         old_scroll = int(self.scroll_y)
         old_top_id = self._entries[old_scroll]["id"] if 0 <= old_scroll < self.row_count else None
         was_visible = self.selected_id is not None and old_scroll <= old_row < old_scroll + self._page_height()
         old_id = self.selected_id
+        if remapped_ids:
+            old_id = remapped_ids.get(old_id, old_id)
         self._entries = list(entries)
         self._positions = {entry["id"]: i for i, entry in enumerate(self._entries)}
         self.selected_id = (old_id if old_id in self._positions else entries[0]["id"]) if entries and self.columns else None

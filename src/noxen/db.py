@@ -765,39 +765,66 @@ class ProjectDB:
         """Insert an intent row. Returns the DB-assigned id, or 0 if unavailable."""
         if self._conn is None:
             return 0
-        info = entry.get("intent", {}) or {}
-        order = capture_order(entry)
         with self._lock, self._conn:
-            cur = self._conn.execute(
-                """INSERT INTO intents
-                   (timestamp, class, method, action, component, data, mime_type, selector, clip_data, flags,
-                    categories, extras, stack_trace, pending_intent_flags, attack_surface, intent_package,
-                    capture_metadata, capture_order)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    entry.get("timestamp"),
-                    entry.get("class"),
-                    entry.get("method"),
-                    info.get("action"),
-                    info.get("component"),
-                    info.get("data"),
-                    _stored_mime_type(info),
-                    _stored_selector(info),
-                    _stored_clip_data(info),
-                    info.get("flags"),
-                    json.dumps(info.get("categories") or []),
-                    json.dumps(info.get("extras") or {}),
-                    json.dumps(entry.get("stackTrace") or []),
-                    entry.get("pendingIntentFlags"),
-                    json.dumps(entry.get("attackSurface")) if entry.get("attackSurface") else None,
-                    _stored_package(info),
-                    _stored_capture_metadata(info),
-                    json.dumps(order) if order else None,
-                ),
-            )
-            if order:
-                self._save_capture_order(self._conn, order["captureSequence"])
-            return cur.lastrowid
+            return self._write_intent(self._conn, entry)
+
+    def retry_intent(self, entry: dict) -> int | None:
+        """Save the current snapshot without waiting for a busy database."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            conn = self._require_connection()
+            timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                with conn:
+                    return self._write_intent(conn, entry, update=entry["id"] > 0)
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={timeout}")
+        finally:
+            self._lock.release()
+
+    def _write_intent(self, conn, entry: dict, *, update=False) -> int:
+        info = entry.get("intent") or {}
+        order = capture_order(entry)
+        columns = (
+            "timestamp, class, method, action, component, data, mime_type, selector, clip_data, flags, "
+            "categories, extras, stack_trace, pending_intent_flags, attack_surface, intent_package, "
+            "capture_metadata, capture_order, outcome, original_intent, modification_error, released_at"
+        )
+        values = (
+            entry.get("timestamp"),
+            entry.get("class"),
+            entry.get("method"),
+            info.get("action"),
+            info.get("component"),
+            info.get("data"),
+            _stored_mime_type(info),
+            _stored_selector(info),
+            _stored_clip_data(info),
+            info.get("flags"),
+            json.dumps(info.get("categories") or []),
+            json.dumps(info.get("extras") or {}),
+            json.dumps(entry.get("stackTrace") or []),
+            entry.get("pendingIntentFlags"),
+            json.dumps(entry["attackSurface"]) if entry.get("attackSurface") else None,
+            _stored_package(info),
+            _stored_capture_metadata(info),
+            json.dumps(order) if order else None,
+            entry.get("outcome"),
+            json.dumps(entry["original_intent"]) if entry.get("original_intent") is not None else None,
+            entry.get("modification_error"),
+            entry.get("released_at"),
+        )
+        placeholders = ", ".join("?" for _ in values)
+        if update:
+            conn.execute(f"UPDATE intents SET ({columns}) = ({placeholders}) WHERE id=?", (*values, entry["id"]))
+            row_id = entry["id"]
+        else:
+            row_id = conn.execute(f"INSERT INTO intents ({columns}) VALUES ({placeholders})", values).lastrowid
+        if order:
+            self._save_capture_order(conn, order["captureSequence"])
+        return row_id
 
     def save_intercept_filters(self, filters: list) -> None:
         """Persist the intercept filter list to project_info."""
@@ -879,10 +906,10 @@ class ProjectDB:
 
     def update_modified_intent(self, intent_id: int, original_info: dict, modified_info: dict) -> None:
         """Persist the modified intent fields and the original snapshot."""
-        if self._conn is None or intent_id is None:
+        if intent_id is None:
             return
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self._lock, self._require_connection() as conn:
+            conn.execute(
                 """UPDATE intents SET
                    action=?, component=?, data=?, mime_type=?, flags=?, categories=?, extras=?, original_intent=?, intent_package=?,
                    capture_metadata=?, selector=?, clip_data=?
@@ -906,28 +933,28 @@ class ProjectDB:
 
     def update_capture_metadata(self, intent_id: int, info: dict) -> None:
         """Refresh completeness markers without claiming the Intent was modified."""
-        if self._conn is None or intent_id is None:
+        if intent_id is None:
             return
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self._lock, self._require_connection() as conn:
+            conn.execute(
                 "UPDATE intents SET capture_metadata=? WHERE id=?",
                 (_stored_capture_metadata(info), intent_id),
             )
 
     def update_modification_error(self, intent_id: int, error: str | None) -> None:
-        if self._conn is None or intent_id is None:
+        if intent_id is None:
             return
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self._lock, self._require_connection() as conn:
+            conn.execute(
                 "UPDATE intents SET modification_error=? WHERE id=?", (error, intent_id)
             )
 
     def update_outcome(self, intent_id: int, outcome: str) -> None:
         """Set the outcome ('forwarded' or 'dropped') for a stored intent."""
-        if self._conn is None or intent_id is None:
+        if intent_id is None:
             return
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self._lock, self._require_connection() as conn:
+            conn.execute(
                 "UPDATE intents SET outcome=? WHERE id=?",
                 (outcome, intent_id),
             )
