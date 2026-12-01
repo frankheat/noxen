@@ -173,6 +173,27 @@ class HistoryClearTests(SettingsIsolationMixin, unittest.TestCase):
 
 
 class HistoryClearUITests(IsolatedAppTestCase):
+    async def test_theme_refresh_keeps_the_held_intent_after_clearing_history(self):
+        app = NoxenApp(SimpleNamespace(
+            new_project=str(self.settings_path.parent / "held-intent.noxen"), project=None, skip_device_scan=True,
+        ))
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one("#main_tabs").active = "tab_intercept"
+            await pilot.pause()
+            entry_id = app._on_history_intent(payload("ORIGINAL"), 1)
+            app.set_intercept_state(True)
+            app._on_intercept_display("", entry_id, "intent-hold")
+            entry = app._current_intercepted_entry
+            app._stage_current_mod("action", "", "EDITED")
+            self.assertTrue(app._staged_mods)
+            app.action_clear_history()
+            app.action_toggle_theme()
+            await pilot.pause()
+            self.assertIs(app._current_intercepted_entry, entry)
+            self.assertEqual(app._current_decision_id, "intent-hold")
+            self.assertEqual(app._staged_mods, [("action", "", "EDITED", "")])
+            self.assertIn("ORIGINAL", "\n".join(line.text for line in app.query_one("#intercept_output", RichLog).lines))
+
     async def test_failed_clear_keeps_table_and_successful_clear_rejects_stale_appends(self):
         asyncio.get_running_loop().slow_callback_duration = 1.0
         with tempfile.TemporaryDirectory() as directory:

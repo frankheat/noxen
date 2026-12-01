@@ -520,12 +520,7 @@ class NoxenApp(App):
         if self._app_info:
             self._apply_app_info(self._app_info)
         self._refresh_history_detail(keep_position=True)
-        if self._current_intercepted_entry:
-            self._on_intercept_display(
-                "",
-                self._current_intercepted_entry.get("id"),
-                self._current_decision_id,
-            )
+        self._refresh_intercept_display()
 
 
     def _current_intent_is_null(self) -> bool:
@@ -907,17 +902,7 @@ class NoxenApp(App):
             def _on_intercept_stack_confirm(show: bool, depth: int):
                 self.show_stack = show
                 self.stack_depth = depth
-                if self._current_intercepted_entry is not None:
-                    try:
-                        intercept_output = self.query_one("#intercept_output", RichLog)
-                        intercept_output.clear()
-                        intercept_output.write(self._entry_renderable(
-                            self._current_intercepted_entry,
-                            show_stack=show,
-                            stack_depth=depth,
-                        ))
-                    except Exception:
-                        pass
+                self._refresh_intercept_display()
             self.push_screen(StackModal(self.show_stack, self.stack_depth, _on_intercept_stack_confirm))
             return
         elif event.button.id == "btn_history_sender":
@@ -2334,18 +2319,11 @@ class NoxenApp(App):
         self._current_decision_id = decision_id
         self._current_intercepted_entry = entry
         self._staged_mods.clear()
-        rendered = self._entry_renderable(entry, show_stack=self.show_stack, stack_depth=self.stack_depth)
-
-        def _do():
-            try:
-                intercept_output = self.query_one("#intercept_output", RichLog)
-                intercept_output.clear()
-                intercept_output.write(rendered)
-                self.query_one("#btn_edit", Button).disabled = not self._intent_blocked or self._current_intent_is_null()
-            except Exception:
-                pass
-
-        _do()
+        self._refresh_intercept_display()
+        try:
+            self.query_one("#btn_edit", Button).disabled = not self._intent_blocked or self._current_intent_is_null()
+        except Exception:
+            pass
 
     # --- DataTable row selection ---
 
@@ -2904,6 +2882,7 @@ class NoxenApp(App):
             pass
 
     def _refresh_intercept_display(self):
+        """Redraw the active capture while leaving the decision and editor state intact."""
         if self._current_intercepted_entry is None:
             return
         try:

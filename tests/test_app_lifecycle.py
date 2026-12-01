@@ -112,9 +112,7 @@ class AppLifecycleTests(unittest.TestCase):
             _all_intents=[first, second],
             _edit_mode=False,
             _staged_mods=[],
-            show_stack=False,
-            stack_depth=0,
-            _entry_renderable=lambda entry, **_kwargs: entry["id"],
+            _refresh_intercept_display=lambda: None,
             query_one=lambda *_args, **_kwargs: (_ for _ in ()).throw(Exception("no UI")),
         )
 

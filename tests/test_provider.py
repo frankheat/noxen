@@ -484,8 +484,17 @@ class ProviderUITests(IsolatedAppTestCase):
             app.query_one("#main_tabs", TabbedContent).active = "tab_intercept"
             await pilot.pause()
             service = app.provider_service
+            forwarded = []
+
+            def resolve(decision_id, action, arguments):
+                forwarded.append((decision_id, action))
+                session.provider_cb({"noxenEvent": "provider_result", "id": "provider-1", "state": "returned",
+                                     "decisionId": None, "time": 30})
+                return True
+
             session = SimpleNamespace(_config=SimpleNamespace(target_label=lambda: "demo"), is_ready=lambda: True,
-                                      cleanup=lambda: None)
+                                      cleanup=lambda: None,
+                                      _script=SimpleNamespace(exports_sync=SimpleNamespace(resolve_provider=resolve)))
             service.bind(session)
             app.frida_session = session
             app._connection_state = "connected"
@@ -504,6 +513,9 @@ class ProviderUITests(IsolatedAppTestCase):
             self.assertEqual(service.held, "provider-1")
             self.assertFalse(service.unsaved)
             self.assertIsNone(service.error)
+            app.action_toggle_theme()
+            await pilot.pause()
+            self.assertEqual(app._current_intercepted_entry["provider"]["id"], "provider-1")
 
             session.provider_cb({"noxenEvent": "provider_response", "id": "provider-1", "state": "held",
                                  "phase": "response", "decisionId": "provider-1:response", "time": 20,
@@ -511,17 +523,30 @@ class ProviderUITests(IsolatedAppTestCase):
             app._provider_tick()
             self.assertEqual(app._current_decision_id, "provider-1:response")
             self.assertTrue(app.query_one("#btn_read_cursor").display)
+            app.action_toggle_theme()
+            await pilot.pause()
+            self.assertEqual(app._current_intercepted_entry["provider"]["phase"], "response")
+            self.assertTrue(app.query_one("#btn_read_cursor").display)
+            self.assertTrue(app.query_one("#btn_edit").disabled)
             table = {"columns": ["title"], "rows": [[{"type": "string", "value": "note"}]]}
             session.provider_cb({"noxenEvent": "provider_response", "id": "provider-1", "state": "held",
                                  "phase": "response", "decisionId": "provider-1:response", "cursor": table})
             app._provider_tick()
             self.assertFalse(app.query_one("#btn_edit").disabled)
             app._enter_edit_mode()
-            self.assertIn('"note"', app.query_one("#edit_form", JsonRequestEditor).area.text)
+            editor = app.query_one("#edit_form", JsonRequestEditor).area
+            self.assertIn('"note"', editor.text)
+            editor.load(editor.text.replace('"note"', '"edited note"'))
+            app.action_toggle_theme()
+            await pilot.pause()
+            self.assertTrue(app._edit_mode)
+            self.assertIn('"edited note"', editor.text)
 
-            for id_ in ("provider-1", "queued"):
-                session.provider_cb({"noxenEvent": "provider_result", "id": id_, "state": "returned",
-                                     "decisionId": None, "time": 30})
+            await pilot.click("#btn_forward")
+            await asyncio.wait_for(app.workers.wait_for_complete(), timeout=5)
+            self.assertEqual(forwarded, [("provider-1:response", "forward")])
+            session.provider_cb({"noxenEvent": "provider_result", "id": "queued", "state": "returned",
+                                 "decisionId": None, "time": 30})
             app._provider_tick()
             self.assertFalse(app._intent_blocked)
             self.assertFalse(app._edit_mode)
