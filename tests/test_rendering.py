@@ -403,9 +403,44 @@ class RenderingTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertTrue(history_search_matches(entry, query))
 
+    def test_history_search_indexes_both_intent_versions_with_the_same_schema(self):
+        def capture(version):
+            return {
+                "action": f"action.{version}",
+                "package": f"package.{version}",
+                "categories": [f"category.{version}"],
+                "extras": {
+                    "field": {"type": "string", "value": f"extra.{version}"},
+                    "nested": {"structured": {"kind": "intent", "data": f"nested.{version}"}},
+                },
+                "selector": {"kind": "intent", "component": f"selector.{version}"},
+                "clipData": {"kind": "clipdata", "items": [{"kind": "clipitem", "text": f"clip.{version}"}]},
+            }
+
+        entry = {"intent": capture("sent"), "original_intent": capture("original")}
+        search_text = history_search_text(entry)
+        for version in ("sent", "original"):
+            for field in ("action", "package", "category", "extra", "nested", "selector", "clip"):
+                with self.subTest(field=field, version=version):
+                    self.assertTrue(history_search_matches(entry, f"{field}.{version}", search_text))
+        self.assertEqual(entry_to_filter_context(entry)["action"], "action.sent")
+
+        shared = {"structured": {"kind": "list", "items": [
+            {"kind": "scalar", "value": f"shared-{i}"} for i in range(250)
+        ]}}
+        entry = {
+            "intent": {"extras": {"shared": shared}},
+            "original_intent": {"extras": {"shared": shared, "old": {
+                "structured": {"kind": "scalar", "value": "previous structured value"},
+            }}},
+        }
+        self.assertTrue(history_search_matches(entry, "previous structured value"))
+
     def test_history_search_index_is_bounded_and_tolerates_malformed_nodes(self):
         entry = {
             "class": object(),
+            "original_intent": {"action": "original action", "errors": True,
+                                "clipData": {"kind": "clipdata", "items": 3, "mimeTypes": True}},
             "intent": {
                 "categories": "not-a-list",
                 "extras": {
@@ -426,6 +461,8 @@ class RenderingTests(unittest.TestCase):
         self.assertLessEqual(len(search_text), 32768)
         self.assertIn("malformed", search_text)
         self.assertIn("value-0", search_text)
+        self.assertIn("original action", search_text)
+        self.assertIn("clipdata", history_search_text({"original_intent": entry["original_intent"]}))
 
     def test_filter_sort_history_entries_uses_prebuilt_search_index(self):
         entry = {

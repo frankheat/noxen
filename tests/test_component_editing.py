@@ -103,7 +103,9 @@ class ComponentModificationTests(unittest.TestCase):
                         write_history_export([stored])
                     self.assertEqual(json.loads(Path(export).read_text())[0]["intent"]["component"], value)
                 app.db.close()
-                self.assertIsNone(app.db.open_existing()[0]["intent"]["component"])
+                reopened = app.db.open_existing()[0]
+                self.assertIsNone(reopened["intent"]["component"])
+                self.assertTrue(history_search_matches(reopened, "other.Target"))
             finally:
                 app.db.close()
 

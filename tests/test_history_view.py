@@ -165,6 +165,10 @@ class HistoryViewTests(IsolatedAppTestCase):
             self.assertEqual(table.selected_id, original['id'])
             self.assert_detail(app, table)
             self.assertIn('MODIFIED', '\n'.join(line.text for line in app.query_one('#history_detail', RichLog).lines))
+            app.query_one('#history_search', Input).value = 'EVENT_0'
+            await pilot.pause()
+            self.assertEqual(table.row_count, 1)
+            self.assertEqual(table.selected_id, original['id'])
             stored = app.db._load_all()[0]
             self.assertEqual(stored['intent']['action'], modified['action'])
             self.assertEqual(stored['outcome'], 'modified_forwarded')

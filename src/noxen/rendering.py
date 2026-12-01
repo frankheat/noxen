@@ -292,17 +292,25 @@ def history_search_text(entry: dict) -> str:
                     visit(item, depth + 1)
         elif kind == "clipdata":
             add(node.get("label"))
-            for mime_type in node.get("mimeTypes") or []:
-                add(mime_type)
-            for item in node.get("items") or []:
-                visit(item, depth + 1)
+            mime_types = node.get("mimeTypes")
+            if isinstance(mime_types, list):
+                for mime_type in mime_types:
+                    add(mime_type)
+            items = node.get("items")
+            if isinstance(items, list):
+                for item in items:
+                    if state["full"] or state["nodes"] >= _HISTORY_SEARCH_MAX_NODES:
+                        break
+                    visit(item, depth + 1)
             add(node.get("descriptionError"))
         elif kind == "clipitem":
             for field in ("text", "html", "uri"):
                 add(node.get(field))
             visit(node.get("intent"), depth + 1)
-            for error in node.get("errors") or []:
-                add(error)
+            errors = node.get("errors")
+            if isinstance(errors, list):
+                for error in errors:
+                    add(error)
         elif kind == "intent":
             for field in intent_fields:
                 add(node.get(field))
@@ -336,56 +344,63 @@ def history_search_text(entry: dict) -> str:
             add("additional items omitted")
         add(node.get("error"))
 
-    info = entry.get("intent")
-    info = info if isinstance(info, dict) else {}
-    if (entry.get("attackSurface") or {}).get("intentPresent") is False:
-        info = {}
-        add("null")
-        add("no Intent object")
+    def visit_payload(info: dict, indexed: dict) -> None:
+        categories = info.get("categories")
+        if isinstance(categories, list):
+            for category in categories:
+                add(category)
+
+        errors = info.get("errors")
+        if isinstance(errors, list):
+            for error in errors:
+                add(error)
+
+        extras = info.get("extras")
+        indexed_extras = indexed.get("extras")
+        if isinstance(extras, dict):
+            for key, envelope in extras.items():
+                if state["full"]:
+                    break
+                if isinstance(indexed_extras, dict) and key in indexed_extras and indexed_extras[key] == envelope:
+                    continue
+                add(key)
+                if not isinstance(envelope, dict):
+                    continue
+                structured = envelope.get("structured")
+                if isinstance(structured, dict):
+                    visit(structured)
+                else:
+                    for field in ("type", "noxenType", "value"):
+                        add(envelope.get(field))
+
+        metadata = info.get("extrasMeta")
+        if isinstance(metadata, dict):
+            omitted = metadata.get("omitted")
+            if isinstance(omitted, int) and omitted > 0:
+                add("additional extras omitted")
+            add(metadata.get("error"))
+
+        for field in ("selector", "clipData"):
+            node = info.get(field)
+            if isinstance(node, dict) and node != indexed.get(field):
+                add(field)
+                visit(node)
+
     add(entry.get("class"))
     add(entry.get("method"))
-    for field in intent_fields:
-        add(info.get(field))
-
-    categories = info.get("categories")
-    if isinstance(categories, list):
-        for category in categories:
-            add(category)
-
-    for error in info.get("errors") or []:
-        add(error)
-
-    extras = info.get("extras")
-    if isinstance(extras, dict):
-        for key, envelope in extras.items():
-            if state["full"]:
-                break
-            add(key)
-            if not isinstance(envelope, dict):
-                continue
-            structured = envelope.get("structured")
-            if isinstance(structured, dict):
-                visit(structured)
-            else:
-                for field in ("type", "noxenType", "value"):
-                    add(envelope.get(field))
-
-    metadata = info.get("extrasMeta")
-    if isinstance(metadata, dict):
-        omitted = metadata.get("omitted")
-        if isinstance(omitted, int) and omitted > 0:
-            add("additional extras omitted")
-        add(metadata.get("error"))
-
-    selector = info.get("selector")
-    if isinstance(selector, dict):
-        add("selector")
-        visit(selector)
-
-    clip_data = info.get("clipData")
-    if isinstance(clip_data, dict):
-        add("clipdata")
-        visit(clip_data)
+    if (entry.get("attackSurface") or {}).get("intentPresent") is False:
+        add("null")
+        add("no Intent object")
+    else:
+        payloads = [entry[key] for key in ("intent", "original_intent") if isinstance(entry.get(key), dict)]
+        # Give both versions' main fields a chance before a large payload fills the index.
+        for info in payloads:
+            for field in intent_fields:
+                add(info.get(field))
+        indexed = {}
+        for info in payloads:
+            visit_payload(info, indexed)
+            indexed = info
 
     if entry.get("provider"):
         def provider_terms(node):
