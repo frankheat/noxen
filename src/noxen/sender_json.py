@@ -12,7 +12,7 @@ from noxen.sender import (
     BROADCAST_OPERATIONS, INTENT_OPERATIONS, NAMED_INTENT_FLAGS, OPERATIONS, PROVIDER_OPERATIONS, intent_flag_family,
 )
 
-INDENT = "    "
+INDENT = "  "
 MAX_FORMAT_DEPTH = 256
 SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 FOLD_DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
@@ -33,14 +33,18 @@ CONTENT_VALUE_TYPES = ("String", "boolean", "byte", "short", "int", "long", "flo
 INTERCEPT_CONTENT_VALUE_TYPES = ("String", "boolean", "int", "long")
 TYPE_DEFAULTS = {"String": '"$0"', "char": '"$0"', "Uri": '"$0"', "boolean": "false$0", "long": '"0$0"',
                  "float": "0.0$0", "double": "0.0$0", "Bundle": "{$0}", "Intent": "{$0}"}
-INTENT_SNIPPET = ('{\n    "component": ${null},\n    "action": null,\n    "data": null,\n    "flags": [],\n'
-                  '    "categories": [],\n    "extras": {}\n}')
-TEXT, NUMBER, LIST, BLOCK = '"$0"', "$0", "[$0]", "{\n    $0\n}"
+INTENT_SNIPPET = (
+    f'{{\n{INDENT}"component": ${{null}},\n{INDENT}"action": null,\n{INDENT}"data": null,\n'
+    f'{INDENT}"flags": [],\n{INDENT}"categories": [],\n{INDENT}"extras": {{}}\n}}'
+)
+CLIP_ITEM_SNIPPET = '{"text": "$0"}'
+TEXT, NUMBER, LIST, BLOCK = '"$0"', "$0", "[$0]", f"{{\n{INDENT}$0\n}}"
 KEYS = {
     "intent": {"component": TEXT, "package": TEXT, "action": TEXT, "data": TEXT, "mimeType": TEXT, "flags": '["$0"]',
                "categories": LIST, "extras": BLOCK, "selector": INTENT_SNIPPET,
-               "clipData": '{\n    "label": null,\n    "mimeTypes": ["text/plain"],\n    "items": [\n        {"text": "$0"}\n    ]\n}'},
-    "clip": {"label": TEXT, "mimeTypes": '["$0"]', "items": '[\n    {"text": "$0"}\n]'},
+               "clipData": (f'{{\n{INDENT}"label": null,\n{INDENT}"mimeTypes": ["text/plain"],\n'
+                            f'{INDENT}"items": [\n{INDENT * 2}{CLIP_ITEM_SNIPPET}\n{INDENT}]\n}}')},
+    "clip": {"label": TEXT, "mimeTypes": '["$0"]', "items": f'[\n{INDENT}{CLIP_ITEM_SNIPPET}\n]'},
     "item": {"text": TEXT, "htmlText": TEXT, "uri": TEXT, "intent": INTENT_SNIPPET},
     "entry": {"type": TEXT, "value": NUMBER},
 }
@@ -61,9 +65,9 @@ PROVIDER_SNIPPETS = {
 
 # Fields to fill in when selecting the operation of a new request.
 NEW_INTENT_FIELDS = (
-    ',\n"intent": {\n    "component": ${null},\n    "package": null,\n'
-    '    "action": null,\n    "data": null,\n    "mimeType": null,\n'
-    '    "flags": [],\n    "categories": [],\n    "extras": null\n}'
+    f',\n"intent": {{\n{INDENT}"component": ${{null}},\n{INDENT}"package": null,\n'
+    f'{INDENT}"action": null,\n{INDENT}"data": null,\n{INDENT}"mimeType": null,\n'
+    f'{INDENT}"flags": [],\n{INDENT}"categories": [],\n{INDENT}"extras": null\n}}'
 )
 PROVIDER_URI = ',\n"uri": "content://$0"'
 SELECTION_FIELDS = ',\n"selection": null,\n"selectionArgs": null'
@@ -87,7 +91,7 @@ def format_request(request):
     if isinstance(request, dict) and request.get("operation") in PROVIDER_KEYS and "hook" not in request:
         from noxen.provider_fields import ordered_provider_request
         request = ordered_provider_request(request)
-    return json.dumps(request, indent=4, ensure_ascii=False)
+    return json.dumps(request, indent=INDENT, ensure_ascii=False)
 
 
 def same_payload(left, right):

@@ -22,7 +22,7 @@ from noxen.sender_json_editor import JsonRequestEditor
 
 AUTOSAVE_DELAY = 0.8
 # A new request has no operation yet. The editor shows where to write one.
-NEW_REQUEST_TEXT = '{\n    "operation": ""\n}'
+NEW_REQUEST_TEXT = sender_json.format_request({"operation": ""})
 
 
 def request_text(request):

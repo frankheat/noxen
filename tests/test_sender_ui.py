@@ -298,7 +298,7 @@ class SenderUITests(IsolatedAppTestCase):
             invalid = {"operation": "query", "uri": "invalid"}
             area.load(json.dumps(invalid, separators=(",", ":")))
             await pilot.press("alt+f")
-            self.assertEqual(area.text, json.dumps(invalid, indent=4))
+            self.assertEqual(area.text, json.dumps(invalid, indent=2))
             await settle(pilot, lambda: app.db.sender_draft(*pane._editor_key) is not None)
             self.assertEqual(app.db.sender_draft(*pane._editor_key)[0], area.text)
             self.assertEqual(app.db.sender_request(request["id"]), request)
@@ -306,7 +306,7 @@ class SenderUITests(IsolatedAppTestCase):
             valid = {**initial, "projection": ["title", "body"]}
             area.load(json.dumps(valid, separators=(",", ":")))
             await pilot.press("alt+f")
-            self.assertEqual(area.text, json.dumps(valid, indent=4))
+            self.assertEqual(area.text, json.dumps(valid, indent=2))
             await settle(pilot, lambda: app.db.sender_request(request["id"])["revision"] > request["revision"])
             saved = app.db.sender_request(request["id"])
             self.assertEqual(saved["request"]["projection"], valid["projection"])
@@ -866,13 +866,13 @@ class SenderUITests(IsolatedAppTestCase):
                 pane = app.query_one(SenderPane)
                 area = pane.editor.area
                 await settle(pilot, lambda: pane._editor_key == (first["id"], first["revision"]) and not area.read_only)
-                self.assertEqual(area.text, '{\n    "operation": "sendBroadcast",\n    "intent": {\n'
-                                            '        "action": "test.PING"\n    }\n}')
+                self.assertEqual(area.text, '{\n  "operation": "sendBroadcast",\n  "intent": {\n'
+                                            '    "action": "test.PING"\n  }\n}')
                 self.assertTrue(area._highlights[1])  # Colours do not depend on a grammar package.
 
                 # A new line, two letters, Enter: the name completes, with the comma the line above lacked.
                 area.focus()
-                area.move_cursor((3, len('        "action": "test.PING"')))
+                area.move_cursor((3, len('    "action": "test.PING"')))
                 await pilot.press("enter", "e", "x")
                 await settle(pilot, lambda: area.popup.display)
                 self.assertTrue(area.popup.display)
@@ -882,8 +882,8 @@ class SenderUITests(IsolatedAppTestCase):
                 self.assertTrue(area.popup.display)
                 await pilot.press("enter")
                 await pilot.press("t", "o", "k")
-                self.assertIn('        "action": "test.PING",\n        "extras": {\n'
-                              '            "tok": {"type": "String", "value": ""}\n        }', area.text)
+                self.assertIn('    "action": "test.PING",\n    "extras": {\n'
+                              '      "tok": {"type": "String", "value": ""}\n    }', area.text)
                 # The text is valid, so it is pending or, on a slow machine, already saved on its own.
                 saved = service.db.sender_request(first["id"])["request"]["intent"]
                 self.assertTrue(pane.editor_dirty() or saved.get("extras") == {"tok": {"type": "String", "value": ""}})
@@ -891,7 +891,7 @@ class SenderUITests(IsolatedAppTestCase):
                 # An opening brace closes itself on its own line; folding keeps the request intact.
                 area.move_cursor(area.document.end)
                 await pilot.press("{")
-                self.assertTrue(area.text.endswith("}{\n    \n}"))
+                self.assertTrue(area.text.endswith("}{\n  \n}"))
                 await pilot.press("ctrl+z")
                 area.move_cursor((4, 0))
                 await pilot.press("ctrl+o")

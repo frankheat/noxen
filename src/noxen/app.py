@@ -60,7 +60,7 @@ from noxen.provider_fields import ordered_provider_arguments
 from noxen.sender_capture import (capture_as_request, capture_operation, prepare_component_request,
                                   prepare_intent_request, prepare_monitor_request)
 from noxen.sender_json import format_request, parse as parse_json
-from noxen.sender_json_editor import JsonRequestEditor, json_text
+from noxen.sender_json_editor import JsonDetailLog, JsonRequestEditor, json_text
 from noxen.shortcut_footer import ShortcutFooter
 from noxen.intercept_json import apply_mod_to_json, editable_intent, json_to_mods
 from noxen.intent_mods import (
@@ -1080,7 +1080,7 @@ class NoxenApp(App):
                     id="intercept_header",
                 )
                 yield Rule(classes="section_separator")
-                yield RichLog(id="intercept_output", markup=True, highlight=False, auto_scroll=False)
+                yield JsonDetailLog(id="intercept_output", markup=True, highlight=False, auto_scroll=False)
                 yield JsonRequestEditor(id="edit_form", root="intent", escape_leaves=False)
                 yield Rule(classes="section_separator")
             with TabPane(" History ", id="tab_history"):
@@ -1094,7 +1094,7 @@ class NoxenApp(App):
                 yield Rule(classes="section_separator")
                 yield HistoryTable(id="history_table")
                 yield Rule(classes="section_separator")
-                yield RichLog(id="history_detail", markup=True, highlight=False, auto_scroll=False)
+                yield JsonDetailLog(id="history_detail", markup=True, highlight=False, auto_scroll=False)
                 yield Rule(classes="section_separator")
             with TabPane(" Sender ", id="tab_sender"):
                 yield SenderPane(id="sender_pane")
@@ -1911,7 +1911,12 @@ class NoxenApp(App):
 
         def _do():
             try:
-                self.query_one(f"#{widget_id}", RichLog).write(self._render_markup(text))
+                output = self.query_one(f"#{widget_id}", RichLog)
+                rendered = self._render_markup(text)
+                if isinstance(output, JsonDetailLog):
+                    output.set_detail(rendered, wrap_json=False)
+                else:
+                    output.write(rendered)
             except Exception:
                 pass
             if notify and plain:
@@ -2907,7 +2912,7 @@ class NoxenApp(App):
         if snapshot == self._history_detail_snapshot:
             return
         try:
-            detail = self.query_one("#history_detail", RichLog)
+            detail = self.query_one("#history_detail", JsonDetailLog)
             x, y = detail.scroll_offset if keep_position else (0, 0)
             if entry is not None:
                 # The selected row can be updated in place by an outcome or response.
@@ -2915,10 +2920,10 @@ class NoxenApp(App):
                 snapshot = (rendered_entry, view)
                 rendered = self._entry_renderable(rendered_entry, show_stack=self._history_show_stack,
                                                    stack_depth=self._history_stack_depth)
-            detail.clear()
-            if entry is not None:
-                detail.write(rendered)
-            detail.scroll_to(x=x, y=y, animate=False)
+                detail.set_detail(rendered, wrap_json=self._detail_json)
+            else:
+                detail.clear()
+            detail.scroll_to(x=0 if self._detail_json else x, y=y, animate=False)
             self._history_detail_snapshot = snapshot
         except Exception:
             pass
@@ -2928,13 +2933,13 @@ class NoxenApp(App):
         if self._current_intercepted_entry is None:
             return
         try:
-            intercept_output = self.query_one("#intercept_output", RichLog)
-            intercept_output.clear()
-            intercept_output.write(self._entry_renderable(
+            intercept_output = self.query_one("#intercept_output", JsonDetailLog)
+            detail = self._entry_renderable(
                 self._current_intercepted_entry,
                 show_stack=self.show_stack,
                 stack_depth=self.stack_depth,
-            ))
+            )
+            intercept_output.set_detail(detail, wrap_json=self._detail_json)
         except Exception:
             pass
 

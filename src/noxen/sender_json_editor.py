@@ -8,13 +8,13 @@ from textual import events
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.document._document import Document, EditResult
-from textual.document._document_navigator import DocumentNavigator
-from textual.document._wrapped_document import WrappedDocument
-from textual.widgets import Label, OptionList, TextArea
+from textual.strip import Strip
+from textual.widgets import Label, OptionList, RichLog, TextArea
 from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection, TextAreaTheme
 
 from noxen import sender_json
+from noxen.json_wrap import JsonDocumentNavigator, JsonWrappedDocument, JsonWrappedText
 
 PAIRS = {"{": "}", "[": "]", '"': '"'}
 EXTRA_LINE_BREAKS = re.compile(r"[\v\f\x1c-\x1e\x85\u2028\u2029]")
@@ -28,10 +28,48 @@ PALETTES = {
 
 def json_text(text, dark=True):
     """Read-only JSON in the editor's colours, for panels that only show it."""
-    result = Text(text)
+    result = JsonWrappedText(text, overflow="fold", no_wrap=False)
     for kind, start, end, _ in sender_json.tokens(text):
         result.stylize(PALETTES[dark][kind], start, end)
     return result
+
+
+class JsonDetailLog(RichLog):
+    """Reflow a JSON detail when its pane changes size."""
+
+    _json_detail: Text | None = None
+    _json_width = 0
+
+    def clear(self):
+        self._json_detail = None
+        self._json_width = 0
+        self.wrap = False
+        return super().clear()
+
+    def set_detail(self, detail: Text, *, wrap_json: bool):
+        self.clear()
+        if wrap_json:
+            self._json_detail = detail
+            self.wrap = True
+            self._reflow_json()
+        else:
+            self.write(detail)
+
+    def on_resize(self):
+        if self._json_detail is not None:
+            self.call_after_refresh(self._reflow_json)
+
+    def _reflow_json(self):
+        if self._json_detail is None or not self.content_size.width:
+            return
+        width = max(1, self.content_size.width - self.scrollbar_size_vertical)
+        if width == self._json_width:
+            return
+        self._json_width = width
+        y = self.scroll_offset.y
+        super().clear()
+        self.write(self._json_detail, width=width)
+        self.scroll_to(x=0, y=y, animate=False)
 
 
 class CompletionList(OptionList):
@@ -77,12 +115,12 @@ class JsonArea(TextArea):
     ]
 
     def __init__(self, root="request", escape_leaves=True, **kwargs):
-        super().__init__("", soft_wrap=False, show_line_numbers=True, tab_behavior="indent", **kwargs)
+        super().__init__("", soft_wrap=True, show_line_numbers=True, tab_behavior="indent", **kwargs)
         self.root = root  # What the document is: a Sender "request", or an "intent".
         self.operation = None  # Optional outer Intent context for Intercept suggestions.
         # Escape moves focus out of the editor, or is left to the app (Intercept cancels the edit with it).
         self.escape_leaves = escape_leaves
-        self.indent_width = 4
+        self.indent_width = len(sender_json.INDENT)
         self.folds = {}
         self._found = None
         self._matches = []
@@ -111,11 +149,31 @@ class JsonArea(TextArea):
             return
         self._highlight_query = None
         self.document = JsonDocument(text)
-        self.wrapped_document = WrappedDocument(self.document, tab_width=self.indent_width)
-        self.navigator = DocumentNavigator(self.wrapped_document)
+        self.wrapped_document = JsonWrappedDocument(self.document, tab_width=self.indent_width)
+        self.navigator = JsonDocumentNavigator(self.wrapped_document)
         self._build_highlight_map()
         self.move_cursor((0, 0))
         self._rewrap_and_refresh_virtual_size()
+
+    def _render_line(self, y):
+        strip = super()._render_line(y)
+        wrapped = self.wrapped_document
+        visual_row = y + self.scroll_offset.y
+        if not isinstance(wrapped, JsonWrappedDocument) or visual_row >= wrapped.height:
+            return strip
+        row, section = wrapped._offset_to_line_info[visual_row]
+        indent = wrapped.continuation_indent(row, section)
+        if not indent:
+            return strip
+        gutter = self.gutter_width
+        style = self._theme.base_style if self._theme else self.rich_style
+        if row == self.cursor_location[0] and self.highlight_cursor_line and self._theme:
+            style = self._theme.cursor_line_style or style
+        return Strip.join((
+            strip.crop(0, gutter),
+            Strip.blank(indent, style),
+            strip.crop(gutter, strip.cell_length - indent),
+        ))
 
     # ------------------------------------------------------------ text
 
@@ -168,18 +226,41 @@ class JsonArea(TextArea):
         options = self._matches if flag_choices else self._matches[:40]
         popup.add_options([Option(Text(label)) for label, _ in options])
         popup.highlighted = 0
-        max_width = min(self.parent.region.width, 64) if flag_choices else 40
+        self._position_completions()
+        popup.display = True
+
+    def on_resize(self):
+        if self.has_focus:
+            self.call_after_refresh(self._sync_wrapped_cursor)
+
+    def _sync_wrapped_cursor(self):
+        if not self.is_attached or not self.has_focus:
+            return
+        self.scroll_cursor_visible()
+        self.record_cursor_width()
+        self._position_completions()
+
+    def _position_completions(self):
+        if not self._matches or not self.is_attached:
+            return
+        popup = self.popup
+        flag_choices = self._found.get("flag_choices")
+        max_width = min(self.parent.region.width, 64 if flag_choices else 40)
+        options = self._matches if flag_choices else self._matches[:40]
         width = min(max_width, max(len(label) for label, _ in options) + 4)
         height = min(8, len(self._matches)) + 2
         origin = self.parent.region.offset
         cursor = self.cursor_screen_offset
-        x = max(0, min(cursor.x - origin.x - len(self._found["prefix"]), self.parent.region.width - width))
+        start = self.location(self.offset() - len(self._found["prefix"]))
+        start_cell = self.wrapped_document.location_to_offset(start)
+        cursor_cell = self.wrapped_document.location_to_offset(self.cursor_location)
+        prefix_width = cursor_cell.x - start_cell.x if start_cell.y == cursor_cell.y else 0
+        x = max(0, min(cursor.x - origin.x - prefix_width, self.parent.region.width - width))
         y = cursor.y - origin.y + 1
         if y + height > self.parent.region.height:  # No room below: open above the line.
             y = max(0, cursor.y - origin.y - height)
         popup.styles.width, popup.styles.height = width, height
         popup.styles.offset = (x, y)
-        popup.display = True
 
     def accept_completion(self, index=None):
         popup = self.popup
@@ -307,9 +388,10 @@ class JsonArea(TextArea):
         if event.key == "backspace" and before in PAIRS and after == PAIRS[before]:
             self.set_text(text[:offset - 1] + text[offset + 1:], offset - 1)
             return True
-        if event.key == "backspace" and before == " " and not text[line_start:offset].strip() and \
-                (offset - line_start) % 4 == 0 and offset - line_start >= 4:
-            self.set_text(text[:offset - 4] + text[offset:], offset - 4)  # One indentation level.
+        if (event.key == "backspace" and before == " " and not text[line_start:offset].strip()
+                and (offset - line_start) % self.indent_width == 0):
+            start = offset - self.indent_width
+            self.set_text(text[:start] + text[offset:], start)
             return True
         return False
 

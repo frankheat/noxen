@@ -115,10 +115,10 @@ class SenderJsonTests(unittest.TestCase):
         self.assertEqual(complete('{"operation": "sendBroadcast", |}'), [])  # Nothing typed, nothing offered.
 
     def test_accepting_a_name_writes_its_structure(self):
-        self.assertEqual(complete('{\n    "operation": "sendBroadcast",\n    in|\n}', "intent"),
-                         '{\n    "operation": "sendBroadcast",\n    "intent": {\n        "component": |null,\n'
-                         '        "action": null,\n        "data": null,\n        "flags": [],\n'
-                         '        "categories": [],\n        "extras": {}\n    }\n}')
+        self.assertEqual(complete('{\n  "operation": "sendBroadcast",\n  in|\n}', "intent"),
+                         '{\n  "operation": "sendBroadcast",\n  "intent": {\n    "component": |null,\n'
+                         '    "action": null,\n    "data": null,\n    "flags": [],\n'
+                         '    "categories": [],\n    "extras": {}\n  }\n}')
         # A missing comma after the previous member is added; a typed quote pair is consumed.
         self.assertEqual(complete('{\n    "intent": {\n        "action": "x"\n        "ca|"\n    }\n}', "categories"),
                          '{\n    "intent": {\n        "action": "x",\n        "categories": [|]\n    }\n}')
@@ -140,15 +140,17 @@ class SenderJsonTests(unittest.TestCase):
         }
         for operation in OPERATIONS:
             with self.subTest(operation=operation):
-                text = complete('{\n    "operation": "|"\n}', operation, always=True)
+                text = complete('{\n  "operation": "|"\n}', operation, always=True)
                 if operation in provider_fields:
                     self.assertIn('"content://|"', text)
-                    request = parse(text.replace("|", "demo/notes"))
+                    document = text.replace("|", "demo/notes")
+                    request = parse(document)
                     self.assertEqual(request, {"operation": operation, "uri": "content://demo/notes",
                                                **provider_fields[operation]})
                 else:
                     self.assertIn('"component": |null', text)
-                    request = parse(text.replace("|", ""))
+                    document = text.replace("|", "")
+                    request = parse(document)
                     flags = ["FLAG_ACTIVITY_NEW_TASK"] if operation == "startActivity" else []
                     expected = {"operation": operation, "intent": {
                         "component": None, "package": None, "action": None, "data": None,
@@ -157,6 +159,10 @@ class SenderJsonTests(unittest.TestCase):
                     if operation in ("sendBroadcast", "sendOrderedBroadcast"):
                         expected["receiverPermission"] = None
                     self.assertEqual(request, expected)
+                expected_text = json.dumps(request, indent=2).replace(
+                    '[\n      "FLAG_ACTIVITY_NEW_TASK"\n    ]', '["FLAG_ACTIVITY_NEW_TASK"]',
+                )
+                self.assertEqual(document, expected_text)
                 validate_request(request)
 
     def test_snippets_produce_requests_that_validate(self):
@@ -194,7 +200,7 @@ class SenderJsonTests(unittest.TestCase):
         inner, cursor = toggle_fold(text, text.index('"value": {'), folds)
         self.assertIn('"value": {⋯₁}', inner)
         outer, cursor = toggle_fold(inner, inner.index('"intent"'), folds)  # The block opening on that line.
-        self.assertEqual(outer, '{\n    "operation": "sendBroadcast",\n    "intent": {⋯₂}\n}')
+        self.assertEqual(outer, '{\n  "operation": "sendBroadcast",\n  "intent": {⋯₂}\n}')
         self.assertEqual(parse(outer, folds), request)
         self.assertEqual(expand(outer, folds), text)
         opened, cursor = toggle_fold(outer, outer.index("⋯"), folds)
@@ -280,7 +286,7 @@ class SenderJsonTests(unittest.TestCase):
         self.assertEqual(list(json.loads(formatted)), ["z", "a"])
         self.assertIn(r'"é \u00e9 \/ \" , }"', formatted)
         self.assertIn("1.0000000000000000001e+02", formatted)
-        self.assertIn("        -0,", formatted)
+        self.assertIn("    -0,", formatted)
         self.assertEqual(formatted[cursor], "é")
         self.assertEqual(pretty_json(formatted, cursor), (formatted, cursor))
 
@@ -294,7 +300,7 @@ class SenderJsonTests(unittest.TestCase):
         ):
             with self.subTest(name=next(iter(request), "empty")):
                 inline = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
-                self.assertEqual(pretty_json(inline, len(inline))[0], json.dumps(request, ensure_ascii=False, indent=4))
+                self.assertEqual(pretty_json(inline, len(inline))[0], json.dumps(request, ensure_ascii=False, indent=2))
 
     def test_pretty_json_rejects_invalid_input(self):
         for text in ("{", '{"x":}', '{"x":1} garbage', "[]", "null", '{"x":NaN}', '{"x":1e999}',
@@ -311,6 +317,85 @@ class SenderJsonTests(unittest.TestCase):
 
 
 class SenderFlagEditorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_continuations_keep_the_source_indent_and_cursor_mapping(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test(size=(36, 24)) as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            text = '{\n  "nested": {\n\t\t"long": "' + "路" * 50 + '"\n  }\n}'
+            editor.load(text)
+            editor.focus()
+            await pilot.pause()
+            wrapped = editor.wrapped_document
+            first_break = wrapped.get_offsets(2)[0]
+            loc = (2, first_break)
+            offset = wrapped.location_to_offset(loc)
+            self.assertEqual(offset.x, 4)
+            self.assertEqual(wrapped.offset_to_location(offset), loc)
+            visual = editor.render_line(offset.y).text
+            self.assertEqual(visual[editor.gutter_width:editor.gutter_width + 5], "    路")
+            click = (editor.gutter.left + editor.gutter_width + offset.x, editor.gutter.top + offset.y)
+            self.assertTrue(await pilot.click(editor, offset=click))
+            self.assertEqual(editor.cursor_location, loc)
+            await pilot.press("shift+right")
+            self.assertEqual(editor.selected_text, "路")
+            editor.move_cursor(loc)
+            await pilot.press("down")
+            self.assertEqual(wrapped.location_to_offset(editor.cursor_location), offset + (0, 1))
+            await pilot.press("up")
+            self.assertEqual(editor.cursor_location, loc)
+            self.assertEqual(editor.text, text)
+
+    async def test_wrapped_editor_preserves_document_and_completion_on_resize(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test(size=(48, 24)) as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            text = '{"uri":"content://demo/' + "路" * 60 + '","operation":"qu"}'
+            editor.load(text)
+            editor.focus()
+            editor.move_cursor(editor.location(text.index('qu"') + 2))
+            await pilot.pause()
+            self.assertEqual(editor.document.line_count, 1)
+            self.assertGreater(editor.virtual_size.height, 1)
+            self.assertFalse(editor.show_horizontal_scrollbar)
+            await pilot.press("ctrl+space")
+            self.assertTrue(editor.popup.display)
+            cursor = editor.cursor_location
+            await pilot.resize_terminal(70, 24)
+            await pilot.pause()
+            self.assertTrue(editor.popup.display)
+            self.assertEqual(editor.cursor_location, cursor)
+            self.assertEqual(editor.text, text)
+            self.assertFalse(editor.show_horizontal_scrollbar)
+            await pilot.press("enter")
+            self.assertEqual(parse(editor.text), {**parse(text), "operation": "query"})
+
+    async def test_typing_uses_two_spaces_per_indentation_level(self):
+        class EditorApp(App):
+            def compose(self):
+                yield JsonRequestEditor()
+
+        async with EditorApp().run_test() as pilot:
+            editor = pilot.app.query_one(JsonRequestEditor).area
+            editor.focus()
+            await pilot.press("{")
+            self.assertEqual(editor.text, "{\n  \n}")
+            self.assertEqual(editor.cursor_location, (1, 2))
+            await pilot.press("backspace")
+            self.assertEqual(editor.text, "{\n\n}")
+            self.assertEqual(editor.cursor_location, (1, 0))
+            await pilot.press("tab")
+            self.assertEqual(editor.text, "{\n  \n}")
+            editor.load('{\n  "items": []\n}')
+            editor.move_cursor((1, len('  "items": [')))
+            await pilot.press("enter")
+            self.assertEqual(editor.text, '{\n  "items": [\n    \n  ]\n}')
+
     async def test_json_editor_preserves_unicode_separators_on_load_paste_and_undo(self):
         class EditorApp(App):
             def compose(self):
@@ -367,7 +452,7 @@ class SenderFlagEditorTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(editor.text[editor.offset()], "a")
                     self.assertTrue(editor._highlights[1])
                     await pilot.press("alt+f")
-                    self.assertEqual(editor.cursor_location, (1, 14))
+                    self.assertEqual(editor.cursor_location, (1, 12))
                     self.assertEqual(editor.text[editor.offset()], "a")
                     self.assertEqual(editor.document.newline, newline)
                     await pilot.press("alt+f", "ctrl+z")

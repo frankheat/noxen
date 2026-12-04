@@ -335,8 +335,12 @@ def render_sender_detail(record, current_revision=None, *, view="summary", reque
     outcome = [section("RESULT", rows)]
     if view == "raw":
         if "result" in record:
-            outcome.extend([Text("[RAW RESULT]", style="bold"),
-                            Pretty(record["result"], expand_all=True, highlighter=lambda value: value)])
+            from noxen.json_wrap import JsonWrappedText
+            from noxen.sender_json import INDENT
+
+            outcome.extend([Text("[RAW RESULT]", style="bold"), JsonWrappedText(
+                json.dumps(record["result"], indent=INDENT, ensure_ascii=False),
+            )])
         return Group(*outcome)
     outcome.append(section("TIMING", [("Created (host)", record["createdAt"]), ("Started (device)", device_time(record.get("startedAt"))),
                                        ("Finished (device)", device_time(record.get("finishedAt"))), ("Duration (ms)", record.get("durationMs"))]))

@@ -36,6 +36,35 @@ class HistoryViewTests(IsolatedAppTestCase):
         self.assertIn(app._history_selected_entry['intent']['action'],
                       '\n'.join(line.text for line in app.query_one('#history_detail', RichLog).lines))
 
+    async def test_json_details_reflow_without_horizontal_scroll_or_losing_content(self):
+        app = self.make_app(count=0)
+        captured = payload(0)
+        value = "content://demo/" + "路" * 180 + "/end"
+        captured["infoIntent"]["data"] = value
+        entry_id = app._on_history_intent(captured, 0)
+        async with app.run_test(size=(120, 45)) as pilot:
+            await self.open_history(app, pilot)
+            app.action_toggle_detail_view()
+            app._on_intercept_display("", entry_id, "held")
+            for tab, selector in (("tab_history", "#history_detail"), ("tab_intercept", "#intercept_output")):
+                app.query_one("#main_tabs").active = tab
+                await pilot.resize_terminal(120, 45)
+                await pilot.pause()
+                detail = app.query_one(selector, RichLog)
+                wide_lines = len(detail.lines)
+                await pilot.resize_terminal(60, 45)
+                await pilot.pause()
+                self.assertGreater(len(detail.lines), wide_lines)
+                self.assertFalse(detail.show_horizontal_scrollbar)
+                lines = [line.text for line in detail.lines]
+                self.assertTrue(any(line.startswith("    路") for line in lines), lines)
+                self.assertIn(value, "".join(line.lstrip() for line in lines))
+
+            app.action_toggle_detail_view()
+            await pilot.pause()
+            self.assertFalse(detail.wrap)
+            self.assertIn(value, "".join(line.text for line in detail.lines))
+
     async def test_sort_header_clicks_and_hidden_id_keep_the_same_selected_event(self):
         app = self.make_app()
         async with app.run_test(size=(120, 45)) as pilot:

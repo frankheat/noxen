@@ -23,6 +23,15 @@ def render(operation, result=None, *, width=100, revision=None, view="summary", 
 
 
 class SenderResultTests(unittest.TestCase):
+    def test_raw_result_wraps_long_values_without_truncating(self):
+        value = "content://demo/" + "x" * 160 + "/end"
+        result = {"kind": "uri", "value": value}
+        rendered = render("insert", result, width=32, view="raw")
+        lines = rendered.splitlines()
+        self.assertTrue(any(line.startswith("  xxx") for line in lines))
+        self.assertIn(value, "".join(line.lstrip() for line in lines))
+        self.assertTrue(all(len(line) <= 32 for line in lines))
+
     def test_summary_matches_every_operation_without_rendering_raw_data_by_default(self):
         cases = [
             ("startActivity", {"kind": "void"}, "Activity launch unverified"),
