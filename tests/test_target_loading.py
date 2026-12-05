@@ -65,6 +65,43 @@ class TargetLoadingTests(IsolatedAppTestCase):
         finally:
             app.db.close()
 
+    async def test_refresh_keeps_target_visible_but_invalidates_connection_until_complete(self):
+        devices = Devices([SimpleNamespace(
+            id="A", name="A", type="usb",
+            enumerate_applications=lambda: [SimpleNamespace(identifier="app.one")],
+        )])
+        app = NoxenApp(SimpleNamespace(project=None, skip_device_scan=True,
+                                      new_project=str(self.settings_path.parent / "stable")))
+        try:
+            with patch.dict(sys.modules, {"frida": SimpleNamespace()}), patch(
+                "noxen.app.scan_devices", return_value=devices,
+            ):
+                async with app.run_test(size=(110, 36)) as pilot:
+                    app._populate_home_devices()
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+                    target = app.query_one("#home_target_select", Select)
+                    target.value = "app.one"
+                    await pilot.pause()
+                    with patch.object(target, "set_options", wraps=target.set_options) as rebuild:
+                        with patch.object(app, "_populate_home_devices_worker"):
+                            app._populate_home_devices()
+                            await pilot.pause()
+                            self.assertEqual(target.value, "app.one")
+                            self.assertFalse(target.disabled)
+                            self.assertIsNone(app._target_scan_context)
+                            with patch.object(app, "_start_validated_connection") as connect:
+                                app._try_connect()
+                                connect.assert_not_called()
+                        app._populate_home_devices()
+                        await app.workers.wait_for_complete()
+                        await pilot.pause()
+                        rebuild.assert_not_called()
+                        self.assertEqual(target.value, "app.one")
+                        self.assertEqual(app._target_scan_context, ("A", "f"))
+        finally:
+            app.db.close()
+
     async def test_only_latest_target_request_can_update_results_or_errors(self):
         for change in ("mode", "device", "reload", "device_back", "mode_back"):
             for old_fails in (False, True):

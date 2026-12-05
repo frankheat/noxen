@@ -44,6 +44,7 @@ from noxen.app_info import (
     sort_permissions,
 )
 from noxen.agent_loader import ExtraScriptError, HookConfigError, load_extra_script, load_hook_config
+from noxen.loading_status import LoadingStatus
 from noxen.db import ProjectDB
 from noxen.mcp_service import MCPService
 from noxen.mcp_ui import MCPPane
@@ -90,7 +91,7 @@ from noxen.rendering import (
 )
 from noxen.settings import DARK_THEME, LIGHT_THEME, load_settings, save_settings
 from noxen.system_server_session import SystemServerConfig, SystemServerSession
-from noxen.textual_compat import SELECT_EMPTY, is_select_empty, set_button_label, use_thin_scrollbars
+from noxen.textual_compat import SELECT_EMPTY, is_select_empty, refresh_select_options, set_button_label, use_thin_scrollbars
 from noxen.ui_theme import register_noxen_themes, semantic_colors, themed_markup
 
 _HISTORY_COLUMNS = [
@@ -339,6 +340,8 @@ class NoxenApp(App):
         self._connect_scan_generation = 0
         self._target_scan_generation = 0
         self._target_scan_context = None
+        self._target_options_context = None
+        self._device_scan_pending = False
         self._connection_generation = 0
         self._connection_state = "disconnected"
         self._session_device_id = ""
@@ -1046,7 +1049,7 @@ class NoxenApp(App):
                             yield Label("Input ANR bypass (experimental)", id="home_anr_bypass_label")
                             yield Switch(value=False, id="home_system_anr_bypass")
 
-                        yield Label("", id="home_error")
+                        yield LoadingStatus("", id="home_error")
                         yield Rule(classes="section_separator")
                         with Horizontal(id="home_btn_row"):
                             yield Button("Connect", id="home_btn", classes="confirm")
@@ -1444,10 +1447,11 @@ class NoxenApp(App):
     def _populate_home_devices(self):
         self._connect_scan_generation += 1
         generation = self._connect_scan_generation
+        self._device_scan_pending = True
         self._home_devices = []
         try:
-            self._clear_home_targets()
-            self.query_one("#home_error", Label).update("Scanning devices...")
+            self._clear_home_targets(preserve=True)
+            self.query_one("#home_error", LoadingStatus).show_progress("Scanning devices...")
         except Exception:
             pass
         return self._populate_home_devices_worker(generation)
@@ -1463,18 +1467,13 @@ class NoxenApp(App):
                 if generation != self._connect_scan_generation:
                     return
                 self._home_devices = candidates
+                self._device_scan_pending = False
                 try:
                     select = self.query_one("#home_device", Select)
-                    previous = select.value
-                    option_values = {value for _label, value in options}
+                    usb = next((d for d in candidates if getattr(d, "type", None) == "usb"), None)
+                    default = usb or (candidates[0] if candidates else None)
                     with select.prevent(Select.Changed):
-                        select.set_options(options)
-                        if previous in option_values:
-                            select.value = previous
-                        else:
-                            usb = next((d for d in candidates if getattr(d, "type", None) == "usb"), None)
-                            default = usb or (candidates[0] if candidates else None)
-                            select.value = default.id if default else SELECT_EMPTY
+                        refresh_select_options(select, options, fallback=default.id if default else SELECT_EMPTY)
                     self.query_one("#home_error", Label).update("")
                     self._populate_target_apps()
                 except Exception:
@@ -1487,6 +1486,8 @@ class NoxenApp(App):
             def _err():
                 if generation != self._connect_scan_generation:
                     return
+                self._device_scan_pending = False
+                self._clear_home_targets()
                 try:
                     self.query_one("#home_error", Label).update(f"Devices: {error}")
                 except Exception:
@@ -1496,12 +1497,15 @@ class NoxenApp(App):
             self.call_from_thread(_err)
             return error
 
-    def _clear_home_targets(self):
+    def _clear_home_targets(self, *, preserve=False):
+        self.query_one("#home_error", Label).update("")
         self._target_scan_generation += 1
         self._target_scan_context = None
         target = self.query_one("#home_target_select", Select)
-        target.set_options([])
-        target.disabled = True
+        if not preserve:
+            refresh_select_options(target, [])
+            target.disabled = True
+            self._target_options_context = None
 
     def _target_scan_is_current(self, generation, device_id, mode, devices):
         return (
@@ -1512,12 +1516,15 @@ class NoxenApp(App):
         )
 
     def _populate_target_apps(self):
-        self._clear_home_targets()
         device_id = self.query_one("#home_device", Select).value
         mode = self.query_one("#home_mode", Select).value
+        preserve = self._target_options_context == (device_id, mode) and (
+            bool(self._home_devices) or self._device_scan_pending
+        )
+        self._clear_home_targets(preserve=preserve)
         if not self._home_devices or is_select_empty(device_id) or is_select_empty(mode):
             return
-        self.query_one("#home_error", Label).update("Loading targets...")
+        self.query_one("#home_error", LoadingStatus).show_progress("Loading targets...")
         self._populate_target_apps_worker(
             str(device_id), str(mode), self._home_devices, self._target_scan_generation,
         )
@@ -1552,9 +1559,10 @@ class NoxenApp(App):
                     return
                 try:
                     target = self.query_one("#home_target_select", Select)
-                    target.set_options(options)
+                    refresh_select_options(target, options)
                     target.disabled = not options
                     self._target_scan_context = (device_id, mode)
+                    self._target_options_context = (device_id, mode)
                     self.query_one("#home_error", Label).update("" if options else "No targets found")
                 except Exception:
                     pass
@@ -1565,6 +1573,7 @@ class NoxenApp(App):
             def _err():
                 if not self._target_scan_is_current(generation, device_id, mode, devices):
                     return
+                self._clear_home_targets()
                 try:
                     self.query_one("#home_error", Label).update(f"Apps: {error}")
                 except Exception:

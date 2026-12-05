@@ -11,11 +11,12 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, OptionList, RichLog, Rule, Select
 from textual.widgets.option_list import Option
 
+from noxen.loading_status import LoadingStatus
 from noxen.modals import ModalButton
 from noxen.monitor_ui import RecordingDialog
 from noxen.sender import SenderError, render_sender_detail, validate_request
 from noxen.sender_service import endpoint_for_app, sender_io
-from noxen.textual_compat import is_select_empty
+from noxen.textual_compat import SELECT_EMPTY, is_select_empty, refresh_select_options
 from noxen import sender_json
 from noxen.sender_json_editor import JsonRequestEditor
 
@@ -257,7 +258,7 @@ class SenderPane(Vertical):
                     yield ModalButton("Details", id="sender_result_details", disabled=True, tooltip="Show timing and sender")
                 yield SenderResultLog(id="sender_run_detail", markup=False, highlight=False, auto_scroll=False, wrap=True,
                                       min_width=1)
-        yield Label("", id="sender_request_status", markup=False)
+        yield LoadingStatus("", id="sender_request_status", markup=False)
         yield Rule(classes="section_separator")
 
     def on_resize(self):
@@ -299,7 +300,9 @@ class SenderPane(Vertical):
         if self._autosave is not None:
             self._autosave.stop()
             self._autosave = None
-        self.show_request_status("Loading request…")
+        status = self.query_one("#sender_request_status", LoadingStatus)
+        status.remove_class("error")
+        status.show_progress("Loading request…")
         for button in ("#sender_send", "#sender_cancel_run", "#sender_run_older", "#sender_run_newer",
                        "#sender_result_raw", "#sender_result_details"):
             self.query_one(button, Button).disabled = True
@@ -555,14 +558,10 @@ class SenderPane(Vertical):
         if not self._ui_ready():
             return  # A timer may fire while the pane is being unmounted.
         devices = [(d.name, d.id) for d in self.app._home_devices]
-        if devices != self._devices:
+        if devices != self._devices and not self.app._device_scan_pending:
             select = self.query_one("#sender_device", Select)
-            previous = select.value
-            select.set_options(devices)
-            if previous in [device_id for _name, device_id in devices]:
-                select.value = previous  # A rescan keeps the choice.
-            elif len(devices) == 1:
-                select.value = devices[0][1]  # Nothing to choose between: its apps are listed at once.
+            refresh_select_options(select, devices,
+                                   fallback=devices[0][1] if len(devices) == 1 else SELECT_EMPTY)
             self._devices = devices
         status = self.service.status()
         label = status["state"].capitalize()
@@ -716,7 +715,7 @@ class SenderPane(Vertical):
         if event.select.id == "sender_device":
             self._application_generation += 1
             self.applications = {}
-            self.query_one("#sender_app", Select).set_options([])
+            refresh_select_options(self.query_one("#sender_app", Select), [])
             if not is_select_empty(event.value):
                 self.load_applications(event.value, self._application_generation)
 
@@ -741,7 +740,7 @@ class SenderPane(Vertical):
             if generation != self._application_generation or not self._ui_ready():
                 return
             self.applications = {f"{a.identifier}:{a.pid}": a for a in applications if a.pid}
-            self.query_one("#sender_app", Select).set_options([
+            refresh_select_options(self.query_one("#sender_app", Select), [
                 (f"{a.name} · {a.identifier} · {a.pid}", key)
                 for key, a in sorted(self.applications.items(), key=lambda item: item[1].name.casefold())])
         except Exception as error:

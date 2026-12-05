@@ -12,6 +12,26 @@ def is_select_empty(value) -> bool:
     return value is SELECT_EMPTY
 
 
+def refresh_select_options(select, options, *, fallback=SELECT_EMPTY):
+    """Replace a snapshot without rebuilding unchanged options or losing selection.
+
+    Emit only the final selection change, so dependent controls never reload for
+    the temporary empty value produced by Textual's set_options().
+    """
+    options = list(options)
+    previous = select.value
+    values = {value for _, value in options}
+    chosen = previous if previous in values else fallback
+    current = [(label, value) for label, value in select._options if not is_select_empty(value)]
+    with select.prevent(Select.Changed):
+        if current != options:
+            select.set_options(options)
+        if chosen in values or is_select_empty(chosen):
+            select.value = chosen
+    if select.value != previous:
+        select.post_message(Select.Changed(select, select.value))
+
+
 def set_button_label(button, label) -> None:
     """Change a button's label and its width with it: Textual only repaints a new label."""
     if str(button.label) != str(label):
