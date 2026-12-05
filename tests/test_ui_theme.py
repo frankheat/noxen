@@ -71,6 +71,12 @@ class ThemePaletteTests(unittest.TestCase):
 
 
 class ThemeRuntimeTests(IsolatedAppTestCase):
+    def test_depth_error_update_after_screens_are_removed(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "closed"),
+                                       skip_device_scan=True))
+        self.assertFalse(app.screen_stack)
+        app._show_settings_depth_error(False)
+
     async def test_depth_save_finishes_with_another_modal_open(self):
         from noxen.shortcut_ui import ShortcutsModal
         app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "depth-modal"),

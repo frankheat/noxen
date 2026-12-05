@@ -481,6 +481,8 @@ class NoxenApp(App):
 
     def _show_settings_depth_error(self, invalid: bool) -> None:
         # A debounce may finish while another screen is open or closing.
+        if not self.screen_stack:
+            return
         for label in self.screen_stack[0].query("#settings_depth_error"):
             label.display = invalid
 
@@ -2886,6 +2888,8 @@ class NoxenApp(App):
         inp_id = event.input.id
         text = event.value.strip()
         if inp_id == "settings_depth_input":
+            if event.value == self._settings_depth_text:
+                return
             self._settings_depth_text = event.value
             if self._settings_depth_timer is not None:
                 self._settings_depth_timer.stop()
