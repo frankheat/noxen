@@ -66,6 +66,11 @@ In **Home**, select the device, a mode and the target app, then choose **Connect
 noxen opens a new project in the current directory; `noxen --project session.noxen`
 reopens one, and `noxen --new-project session` creates a named one.
 
+Open **Settings → Keyboard → Configure shortcuts** to change key assignments. **Record** reads
+the combination received by noxen; if the terminal handles it first, choose another
+combination. Changes apply immediately after **Apply** and persist across projects.
+Typing, navigation and clipboard keys remain reserved, as does Ctrl+C for Quit.
+
 ![Intercept tab](assets/screenshots/intercept.png)
 
 ![History tab](assets/screenshots/history.png)

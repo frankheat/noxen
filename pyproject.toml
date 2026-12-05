@@ -15,7 +15,7 @@ authors = [
 dependencies = [
     "rich>=13",
     "tabulate>=0.9",
-    "textual>=0.80",
+    "textual>=8.2.8",
     "mcp>=1.30,<2",
 ]
 

@@ -309,11 +309,12 @@ MCPPane .section_separator { margin: 0 0 1 0; }
     border: none; padding: 0; background: $background;
 }
 #mcp_config:focus { border: none; }
-#settings_title {
+.settings_heading {
     text-style: bold;
     color: $success;
     margin-bottom: 1;
 }
+#settings_save { margin-bottom: 1; }
 #settings_pane Rule {
     margin: 0 0 1 0;
 }

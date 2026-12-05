@@ -20,7 +20,8 @@ from textual.widgets import (
     Button, DataTable, Input, Label,
     RichLog, Rule, Select, Static, Switch, TabbedContent, TabPane,
 )
-from textual.binding import Binding
+from noxen.shortcuts import CONTEXT_ACTIONS, bindings, keymap, load_shortcuts, terminal_key
+from noxen.shortcut_ui import ShortcutKeyModal, ShortcutsModal
 
 from rich.text import Text
 
@@ -275,23 +276,7 @@ class NoxenApp(App):
     CSS_PATH = "noxen.tcss"
     ENABLE_COMMAND_PALETTE = False
 
-    BINDINGS = [
-        Binding("ctrl+c", "quit", show=False, priority=True),
-        Binding("ctrl+q", "quit", "Quit", priority=True),
-        Binding("ctrl+l", "clear_log", "Clear", priority=True),
-        Binding("alt+up", "resize_panel_up", "▲", show=True),
-        Binding("alt+down", "resize_panel_down", "▼", show=True),
-        Binding("alt+left", "sender_divider(-1)", "◀", show=True),
-        Binding("alt+right", "sender_divider(1)", "▶", show=True),
-        Binding("ctrl+g", "info_refresh", "Refresh", show=True, priority=True),
-        Binding("ctrl+r", "send_to_sender", "To Sender", show=True, priority=True),
-        Binding("ctrl+r", "duplicate_sender_request", "Duplicate", show=True, priority=True),
-        Binding("ctrl+t", "toggle_detail_view", "JSON / Details", show=True, priority=True),
-        Binding("ctrl+f", "forward_current", "Forward", show=True, priority=True),
-        Binding("ctrl+f", "apply_edit", "Apply & Forward", show=True, priority=True),
-        Binding("ctrl+d", "drop_current", "Drop", show=True, priority=True),
-        Binding("escape", "cancel_edit", "Cancel edit", show=True),
-    ]
+    BINDINGS = bindings()
 
     def __init__(self, cli_args):
         super().__init__()
@@ -300,6 +285,8 @@ class NoxenApp(App):
         self.mcp_service = MCPService(self)
         register_noxen_themes(self)
         self._settings = load_settings()
+        self._shortcut_overrides, self._shortcut_warning = load_shortcuts()
+        self.apply_shortcuts(self._shortcut_overrides)
         self.theme = self._settings["theme"]
         self._skip_startup_device_scan = bool(getattr(cli_args, "skip_device_scan", False))
         self._session_config: SessionConfig | None = None
@@ -1147,8 +1134,7 @@ class NoxenApp(App):
                 yield Rule(classes="section_separator")
             with TabPane(" Settings ", id="tab_settings"):
                 with VerticalScroll(id="settings_pane"):
-                    yield Label("Startup Settings", id="settings_title")
-                    yield Rule(classes="section_separator")
+                    yield Label("Capture defaults", id="settings_title", classes="settings_heading")
                     with Horizontal(classes="settings_row"):
                         yield Label("Intercept on startup")
                         yield Switch(value=self._settings["intercept"], id="settings_intercept")
@@ -1166,6 +1152,8 @@ class NoxenApp(App):
                     with Horizontal(classes="settings_row"):
                         yield Label("Capture Cursor previews")
                         yield Switch(value=self._settings["cursor_previews"], id="settings_cursor_previews")
+                    yield Rule(classes="section_separator")
+                    yield Label("Appearance", classes="settings_heading")
                     with Horizontal(classes="settings_row"):
                         yield Label("Theme")
                         yield Select(
@@ -1175,14 +1163,18 @@ class NoxenApp(App):
                             allow_blank=False,
                             classes="compact_select",
                         )
+                    yield Button("Save preferences", id="settings_save", classes="confirm")
                     yield Rule(classes="section_separator")
-                    yield Button("Save", id="settings_save", classes="confirm")
+                    yield Label("Keyboard", classes="settings_heading")
+                    yield ModalButton("Configure shortcuts", id="settings_shortcuts")
         with Horizontal(id="app_footer"):
             yield ShortcutFooter()
             yield Label("", id="filter_count_label")
             yield Label("", id="monitor_recording_status", markup=False)
 
     def on_mount(self):
+        if self._shortcut_warning:
+            self.notify(self._shortcut_warning, severity="warning", timeout=8)
         for btn_id in (
             "intercept_toggle",
             "btn_forward",
@@ -2588,7 +2580,42 @@ class NoxenApp(App):
         self._refresh_history_detail()
         self.write_log(log_success("History cleared", "history"), notify=True)
 
+    def apply_shortcuts(self, overrides):
+        self._shortcut_overrides = dict(overrides)
+        mapping = keymap(overrides)
+        self._shortcut_keys = frozenset(mapping.values())
+        self.set_keymap(mapping)
+
+    @on(Button.Pressed, "#settings_shortcuts")
+    def open_shortcuts(self, event):
+        event.stop()
+        self.push_screen(ShortcutsModal(self._shortcut_overrides))
+
+    async def on_event(self, event):
+        # Capture before Textual dispatches priority bindings (including Quit).
+        if isinstance(event, (events.Key, events.Paste)) and not event.is_forwarded:
+            screen = self.screen
+            if isinstance(screen, ShortcutKeyModal) and screen.recording:
+                event.stop()
+                event.prevent_default()
+                if isinstance(event, events.Key):
+                    screen.capture_key(event.key)
+                return
+            if isinstance(event, events.Key) and "+" in event.key:
+                try:
+                    key = terminal_key(event.key)
+                except ValueError:
+                    pass
+                else:
+                    # Preserve native widget keys unless a managed shortcut
+                    # uses this spelling. NUL and Ctrl+Space share one action.
+                    if key != event.key and key in self._shortcut_keys:
+                        event = events.Key(key, event.character)
+        await super().on_event(event)
+
     def check_action(self, action: str, parameters) -> bool | None:
+        if self.screen.is_modal and action in CONTEXT_ACTIONS:
+            return False
         intercept_blocked = (
             self._active_tab == "tab_intercept"
             and self._intent_blocked

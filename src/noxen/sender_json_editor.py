@@ -5,7 +5,7 @@ import re
 from rich.style import Style
 from rich.text import Text
 from textual import events
-from textual.binding import Binding
+from noxen.shortcuts import bindings
 from textual.containers import Vertical
 from textual.document._document import Document, EditResult
 from textual.strip import Strip
@@ -106,13 +106,7 @@ class JsonDocument(Document):
 
 
 class JsonArea(TextArea):
-    BINDINGS = [
-        Binding("ctrl+@", "suggest", "Suggest", show=False, priority=True),
-        Binding("ctrl+space", "suggest", "Suggest", priority=True),
-        Binding("ctrl+o", "fold", "Fold", priority=True),
-        Binding("ctrl+n", "unfold_all", "Unfold all", priority=True),
-        Binding("alt+f", "format_json", "Format JSON", priority=True),
-    ]
+    BINDINGS = bindings(editor=True)
 
     def __init__(self, root="request", escape_leaves=True, **kwargs):
         super().__init__("", soft_wrap=True, show_line_numbers=True, tab_behavior="indent", **kwargs)
