@@ -1,3 +1,4 @@
+import asyncio
 import os
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ from textual.widgets import Input, Label, Select, Switch, TabbedContent
 from tests.ui_test_case import IsolatedAppTestCase
 
 from noxen.app import NoxenApp, markup_renderable
-from noxen.settings import DARK_THEME, LIGHT_THEME, load_settings
+from noxen.settings import DARK_THEME, LIGHT_THEME, load_settings, save_settings
 from noxen.ui_theme import (
     DARK_COLORS,
     LIGHT_COLORS,
@@ -70,54 +71,101 @@ class ThemePaletteTests(unittest.TestCase):
 
 
 class ThemeRuntimeTests(IsolatedAppTestCase):
-    async def test_settings_submit_validates_and_saves_the_entire_form(self):
-        for submit_with_enter in (True, False):
-            with self.subTest(submit_with_enter=submit_with_enter):
-                self.settings_path.unlink(missing_ok=True)
-                previous = load_settings()
-                app = NoxenApp(SimpleNamespace(
-                    project=None, new_project=str(self.settings_path.parent / f"settings-{submit_with_enter}"),
-                    skip_device_scan=True,
-                ))
-                async with app.run_test(size=(120, 40)) as pilot:
-                    await pilot.click("#--content-tab-tab_settings")
-                    depth = app.query_one("#settings_depth_input", Input)
-                    depth_error = app.query_one("#settings_depth_error", Label)
-                    app.query_one("#settings_theme", Select).value = LIGHT_THEME
-                    app.query_one("#settings_intercept", Switch).value = False
-                    app.query_one("#settings_stack", Switch).value = True
-                    app.query_one("#settings_cursor_previews", Switch).value = True
+    async def wait_for_depth_save(self, app, pilot):
+        await pilot.pause()
+        async def settled():
+            while app._settings_depth_timer is not None:
+                await asyncio.sleep(0.02)
+        await asyncio.wait_for(settled(), timeout=5)
 
-                    async def submit():
-                        if submit_with_enter:
-                            depth.focus()
-                            await pilot.press("enter")
-                        else:
-                            await pilot.click("#settings_save")
-                        await pilot.pause()
+    async def test_cursor_updates_are_serial_and_unrelated_preferences_do_not_send_rpc(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "cursor-order"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            started, release = asyncio.Event(), asyncio.Event()
+            calls = []
+            session = SimpleNamespace(set_cursor_previews=lambda enabled: None)
 
-                    depth.value = "0"
-                    await submit()
-                    self.assertTrue(depth_error.display)
-                    self.assertFalse(self.settings_path.exists())
+            async def rpc(method, enabled):
+                calls.append(enabled)
+                if len(calls) == 1:
+                    started.set()
+                    await release.wait()
 
-                    depth.value = "32"
-                    with patch("noxen.app.save_settings", side_effect=PermissionError("read only")), \
-                            patch.object(app, "notify") as notify, self.assertLogs("noxen.app", "WARNING"):
-                        await submit()
-                    notify.assert_called_once_with("Unable to save settings", severity="error", timeout=3)
-                    self.assertFalse(depth_error.display)
-                    self.assertEqual(app._settings, previous)
-                    self.assertEqual(app.theme, DARK_THEME)
-                    self.assertFalse(self.settings_path.exists())
+            app.frida_session = session
+            try:
+                with patch("noxen.app.sender_io", side_effect=rpc):
+                    app._save_preference("cursor_previews", True)
+                    await asyncio.wait_for(started.wait(), 2)
+                    app._save_preference("cursor_previews", False)
+                    app._save_preference("stack_depth", 24)
+                    await pilot.pause()
+                    self.assertEqual(calls, [True])
+                    release.set()
+                    await app.workers.wait_for_complete()
+                    self.assertEqual(calls, [True, False])
+            finally:
+                release.set()
+                app.frida_session = None
 
-                    await submit()
-                    self.assertEqual(load_settings(), {
-                        "stack": True, "stack_depth": 32, "intercept": False,
-                        "cursor_previews": True, "theme": LIGHT_THEME,
-                    })
-                    self.assertEqual(app._settings, load_settings())
-                    self.assertEqual(app.theme, LIGHT_THEME)
+    async def test_depth_debounces_and_flushes_on_close(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "depth-close"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.wait_for_depth_save(app, pilot)
+            self.assertFalse(self.settings_path.exists())
+            depth = app.query_one("#settings_depth_input", Input)
+            with patch("noxen.app.save_settings", wraps=save_settings) as save:
+                depth.value = "3"
+                depth.value = "32"
+                await self.wait_for_depth_save(app, pilot)
+                self.assertEqual(save.call_count, 1)
+            depth.value = "48"
+            await pilot.pause()
+        self.assertEqual(load_settings()["stack_depth"], 48)
+
+    async def test_failed_switch_save_restores_control_and_depth_can_retry(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "save-errors"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.click("#--content-tab-tab_settings")
+            switch = app.query_one("#settings_stack", Switch)
+            depth = app.query_one("#settings_depth_input", Input)
+            with patch("noxen.app.save_settings", side_effect=OSError("disk full")), patch.object(app, "notify"):
+                switch.value = True
+                depth.value = "24"
+                await self.wait_for_depth_save(app, pilot)
+                self.assertFalse(switch.value)
+                self.assertEqual(app._settings["stack_depth"], 15)
+            depth.focus()
+            await pilot.press("enter")
+            self.assertEqual(load_settings()["stack_depth"], 24)
+
+    async def test_settings_autosave_independently_and_reject_invalid_depth(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "autosave"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.click("#--content-tab-tab_settings")
+            depth = app.query_one("#settings_depth_input", Input)
+            depth.value = "0"
+            app.query_one("#settings_theme", Select).value = LIGHT_THEME
+            app.query_one("#settings_stack", Switch).value = True
+            await self.wait_for_depth_save(app, pilot)
+            self.assertTrue(app.query_one("#settings_depth_error", Label).display)
+            self.assertEqual(load_settings()["stack_depth"], 15)
+            self.assertTrue(load_settings()["stack"])
+            self.assertEqual(app.theme, LIGHT_THEME)
+            depth.value = "32"
+            await self.wait_for_depth_save(app, pilot)
+            self.assertEqual(load_settings()["stack_depth"], 32)
+            self.assertFalse(app.query_one("#settings_depth_error", Label).display)
+            with patch("noxen.app.save_settings", side_effect=PermissionError("read only")), patch.object(app, "notify") as notify:
+                app.query_one("#settings_theme", Select).value = DARK_THEME
+                await pilot.pause()
+                self.assertEqual(app.query_one("#settings_theme", Select).value, LIGHT_THEME)
+                self.assertEqual(app.theme, LIGHT_THEME)
+                notify.assert_called_once_with("Unable to save settings", severity="error", timeout=3)
+            self.assertFalse(list(app.query("#settings_save")))
 
     async def test_save_theme_applies_it_and_restores_it_in_a_new_project(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,8 +182,6 @@ class ThemeRuntimeTests(IsolatedAppTestCase):
                 await pilot.click("#settings_theme")
                 await pilot.press("end", "enter")
                 self.assertEqual(theme.value, LIGHT_THEME)
-                self.assertEqual(app.theme, DARK_THEME)
-                await pilot.click("#settings_save")
                 await pilot.pause()
                 self.assertEqual(app.theme, LIGHT_THEME)
                 self.assertEqual(load_settings()["theme"], LIGHT_THEME)
@@ -203,7 +249,7 @@ class ThemeRuntimeTests(IsolatedAppTestCase):
                     )
                     assert_uniform_background()
                     self.assertEqual(
-                        app.query_one("#settings_save").styles.color.hex,
+                        app.query_one("#settings_shortcuts").styles.color.hex,
                         "#17211D",
                     )
 
@@ -260,11 +306,11 @@ class ThemeRuntimeTests(IsolatedAppTestCase):
                 async with app.run_test(size=(120, 40)) as pilot:
                     app.query_one("#main_tabs").active = "tab_settings"
                     await pilot.pause()
-                    settings_save = app.query_one("#settings_save")
-                    self.assertEqual(settings_save.styles.color.hex, "#E8EFEC")
-                    await pilot.hover("#settings_save")
+                    shortcuts_button = app.query_one("#settings_shortcuts")
+                    self.assertEqual(shortcuts_button.styles.color.hex, "#E8EFEC")
+                    await pilot.hover("#settings_shortcuts")
                     await pilot.pause()
-                    self.assertEqual(settings_save.styles.color.hex, DARK_COLORS.success)
+                    self.assertNotEqual(shortcuts_button.styles.color.hex, "#E8EFEC")
 
                     app.query_one("#main_tabs").active = "tab_history"
                     await pilot.pause()

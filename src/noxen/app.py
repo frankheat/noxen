@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import logging
 import os
@@ -285,6 +286,9 @@ class NoxenApp(App):
         self.mcp_service = MCPService(self)
         register_noxen_themes(self)
         self._settings = load_settings()
+        self._settings_depth_timer = None
+        self._settings_depth_text = str(self._settings["stack_depth"])
+        self._cursor_settings_lock = asyncio.Lock()
         self._shortcut_overrides, self._shortcut_warning = load_shortcuts()
         self.apply_shortcuts(self._shortcut_overrides)
         self.theme = self._settings["theme"]
@@ -894,59 +898,53 @@ class NoxenApp(App):
                 self._refresh_history_detail()
             self.push_screen(StackModal(self._history_show_stack, self._history_stack_depth, _on_stack_confirm))
             return
-        elif event.button.id == "settings_save":
-            self._save_startup_settings()
 
-    def _save_startup_settings(self):
-        button = self.query_one("#settings_save", Button)
-        if button.disabled:
-            return
-
-        try:
-            depth = int(self.query_one("#settings_depth_input", Input).value.strip())
-            if depth < 1:
-                raise ValueError
-        except ValueError:
-            self._show_settings_depth_error(True)
-            return
-        self._show_settings_depth_error(False)
-        settings = {
-            **self._settings,
-            "stack_depth": depth,
-            "intercept": self.query_one("#settings_intercept", Switch).value,
-            "stack": self.query_one("#settings_stack", Switch).value,
-            "cursor_previews": self.query_one("#settings_cursor_previews", Switch).value,
-            "theme": self.query_one("#settings_theme", Select).value,
-        }
+    def _save_preference(self, key, value):
+        if self._settings[key] == value:
+            return True
+        settings = {**self._settings, key: value}
         try:
             save_settings(settings)
         except OSError:
             LOGGER.warning("Unable to save settings", exc_info=True)
             self.notify("Unable to save settings", severity="error", timeout=3)
-            return
-
+            return False
         self._settings = settings
-        self._apply_theme(settings["theme"])
-        session = self.frida_session
-        if session is None:
-            self.notify("Settings saved", severity="information", timeout=2)
-        else:
-            button.disabled = True
-            self._apply_cursor_preview_setting(session, settings["cursor_previews"], button)
+        if key == "theme":
+            self._apply_theme(value)
+        elif key == "cursor_previews" and self.frida_session is not None:
+            self._apply_cursor_preview_setting(self.frida_session, value)
+        return True
+
+    def _save_settings_depth(self, *, show_error=True):
+        if self._settings_depth_timer is not None:
+            self._settings_depth_timer.stop()
+            self._settings_depth_timer = None
+        try:
+            depth = int(self._settings_depth_text.strip())
+            if depth < 1:
+                raise ValueError
+        except ValueError:
+            if show_error:
+                self._show_settings_depth_error(True)
+            return
+        if show_error:
+            self._show_settings_depth_error(False)
+        self._save_preference("stack_depth", depth)
 
     @work()
-    async def _apply_cursor_preview_setting(self, session, enabled, button: Button):
-        try:
-            await sender_io(session.set_cursor_previews, enabled)
-        except Exception as error:
-            if self.frida_session is session:
-                self.write_log(log_warning(f"Could not apply Cursor preview setting: {error}", "providers"))
-                self.notify("Settings saved. Could not update Cursor previews in this session.",
-                            severity="warning")
+    async def _apply_cursor_preview_setting(self, session, enabled):
+        # Serialise RPCs: cancelling a worker cannot cancel an in-flight thread.
+        async with self._cursor_settings_lock:
+            if self.frida_session is not session or self._settings["cursor_previews"] != enabled:
                 return
-        finally:
-            button.disabled = False
-        self.notify("Settings saved", severity="information", timeout=2)
+            try:
+                await sender_io(session.set_cursor_previews, enabled)
+            except Exception as error:
+                if self.frida_session is session and self._settings["cursor_previews"] == enabled:
+                    self.write_log(log_warning(f"Could not apply Cursor preview setting: {error}", "providers"))
+                    self.notify("Settings saved. Could not update Cursor previews in this session.",
+                                severity="warning")
 
     def update_intercept_button(self, enabled: bool):
         self._intercept_mode = enabled
@@ -1163,7 +1161,6 @@ class NoxenApp(App):
                             allow_blank=False,
                             classes="compact_select",
                         )
-                    yield Button("Save preferences", id="settings_save", classes="confirm")
                     yield Rule(classes="section_separator")
                     yield Label("Keyboard", classes="settings_heading")
                     yield ModalButton("Configure shortcuts", id="settings_shortcuts")
@@ -1311,6 +1308,12 @@ class NoxenApp(App):
             self.notify(str(error), severity="error")
 
     def on_select_changed(self, event: Select.Changed):
+        if event.select.id == "settings_theme":
+            if event.value in (DARK_THEME, LIGHT_THEME) and event.value == event.select.value:
+                if not self._save_preference("theme", event.value):
+                    with event.select.prevent(Select.Changed):
+                        event.select.value = self._settings["theme"]
+            return
         if event.select.id in ("home_device", "home_mode"):
             self._populate_target_apps()
         elif event.select.id == "info_perm_source":
@@ -1376,6 +1379,13 @@ class NoxenApp(App):
             self.call_from_thread(_do)
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
+        setting = {"settings_intercept": "intercept", "settings_stack": "stack",
+                   "settings_cursor_previews": "cursor_previews"}.get(event.switch.id)
+        if setting:
+            if event.value == event.switch.value and not self._save_preference(setting, event.value):
+                with event.switch.prevent(Switch.Changed):
+                    event.switch.value = self._settings[setting]
+            return
         if event.switch.id == "info_comp_exposed":
             self._refresh_info_components()
             return
@@ -2464,6 +2474,8 @@ class NoxenApp(App):
         if getattr(self, "_quit_in_progress", False):
             return
         self._quit_in_progress = True
+        if self._settings_depth_timer is not None:
+            self._save_settings_depth()
         self.query_one(MCPPane).stop_server()
         pane = self.query_one(MonitorPane)
         async with pane.recording_lock:
@@ -2871,6 +2883,12 @@ class NoxenApp(App):
     def on_input_changed(self, event: Input.Changed):
         inp_id = event.input.id
         text = event.value.strip()
+        if inp_id == "settings_depth_input":
+            self._settings_depth_text = event.value
+            if self._settings_depth_timer is not None:
+                self._settings_depth_timer.stop()
+            self._settings_depth_timer = self.set_timer(0.5, self._save_settings_depth)
+            return
         if inp_id == "history_search":
             self._history_search_text = text
             self._refresh_rows_only()
@@ -2885,7 +2903,7 @@ class NoxenApp(App):
     @on(Input.Submitted, "#settings_depth_input")
     def _submit_startup_settings(self, event: Input.Submitted):
         event.stop()
-        self._save_startup_settings()
+        self._save_settings_depth()
 
     def _handle_intercept_command(self, parts, write_fn):
         parsed = parse_intercept_command(parts)
@@ -3068,6 +3086,8 @@ class NoxenApp(App):
             pass
 
     async def on_unmount(self):
+        if self._settings_depth_timer is not None:
+            self._save_settings_depth(show_error=False)
         self.mcp_service.enabled = False
         await self.sender_service.disconnect(self.sender_service.token)
         if self.frida_session:

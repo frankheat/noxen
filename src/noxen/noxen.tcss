@@ -314,7 +314,6 @@ MCPPane .section_separator { margin: 0 0 1 0; }
     color: $success;
     margin-bottom: 1;
 }
-#settings_save { margin-bottom: 1; }
 #settings_pane Rule {
     margin: 0 0 1 0;
 }

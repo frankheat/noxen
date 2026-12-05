@@ -638,7 +638,7 @@ class ProviderUITests(IsolatedAppTestCase):
             try:
                 await pilot.click("#--content-tab-tab_settings")
                 app.query_one("#settings_cursor_previews", Switch).value = True
-                await pilot.click("#settings_save")
+                await pilot.pause()
                 await app.workers.wait_for_complete()
                 self.assertEqual(values, [True])
                 self.assertTrue(load_settings()["cursor_previews"])
