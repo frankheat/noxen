@@ -71,6 +71,18 @@ class ThemePaletteTests(unittest.TestCase):
 
 
 class ThemeRuntimeTests(IsolatedAppTestCase):
+    async def test_depth_save_finishes_with_another_modal_open(self):
+        from noxen.shortcut_ui import ShortcutsModal
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "depth-modal"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(120, 40)) as pilot:
+            area = app.query_one("#settings_depth_input", Input)
+            area.value = "24"
+            await pilot.pause()
+            app.push_screen(ShortcutsModal({}))
+            await self.wait_for_depth_save(app, pilot)
+            self.assertEqual(load_settings()["stack_depth"], 24)
+
     async def wait_for_depth_save(self, app, pilot):
         await pilot.pause()
         async def settled():

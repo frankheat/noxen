@@ -480,7 +480,9 @@ class NoxenApp(App):
             self.call_after_refresh(self._refresh_theme_content)
 
     def _show_settings_depth_error(self, invalid: bool) -> None:
-        self.query_one("#settings_depth_error", Label).display = invalid
+        # A debounce may finish while another screen is open or closing.
+        for label in self.screen_stack[0].query("#settings_depth_error"):
+            label.display = invalid
 
     def _render_markup(self, markup: str) -> Text:
         return app_markup_renderable(self, markup)
