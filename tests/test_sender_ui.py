@@ -106,7 +106,11 @@ class SenderUITests(IsolatedAppTestCase):
                 entered.set()
                 await release.wait()
 
-            with patch.object(pane, "show_tabs", side_effect=delay_tabs):
+            # Keep the deliberately suspended worker under this test's control.
+            # The periodic refresh can otherwise follow its changed selection and
+            # replace the exclusive worker before child removal is exercised.
+            with patch.object(pane, "refresh_sender"), patch.object(pane, "show_tabs", side_effect=delay_tabs):
+                await app.workers.wait_for_complete()
                 signature = (app.sender_service.version, pane._selected_id, None)
                 pane._signature = signature
                 pane._load_generation += 1
