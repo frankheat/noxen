@@ -21,6 +21,7 @@ from textual.widgets.option_list import Option
 
 from noxen.history_columns import normalize_column_widths
 from noxen.logging_ui import log_success
+from noxen.operation_button import OperationButton
 from noxen.modals import ColumnSelectModal, ExtraKeyModal, ModalButton
 from noxen.monitor import (PROFILE_FORMAT_VERSION, caller_settings, effective_hook, default_profiles, enabled_hooks, event_method_label,
                            event_search_text, event_sort_value, load_profiles,
@@ -517,7 +518,7 @@ class MonitorPane(Vertical):
                             with Horizontal():
                                 yield ModalButton("+ Add", id="monitor_add")
                                 yield ModalButton("Edit", id="monitor_edit")
-                                yield Button("Remove", id="monitor_remove")
+                                yield OperationButton("Remove", id="monitor_remove")
                             with Horizontal(id="monitor_hook_restore_group"):
                                 yield ModalButton("Restore missing hooks", id="monitor_restore")
                         yield Rule(classes="section_separator")
@@ -615,7 +616,10 @@ class MonitorPane(Vertical):
             rebuild_columns or reset_selection or len(table.columns) != column_count or width != self._hooks_layout_width
             or method_column is None or method_column.width != method_width
         )
-        table.clear(columns=resize_columns)
+        row_keys = [f"{p['id']}:{method}" for (p, _), method in zip(self.hook_rows, signatures)]
+        replace_rows = resize_columns or [row.key.value for row in table.ordered_rows] != row_keys
+        if replace_rows:
+            table.clear(columns=resize_columns)
         if resize_columns:
             columns = [("enabled", "Active", 6), ("state", "State", self.HOOK_STATE_WIDTH)]
             if all_hooks:
@@ -632,10 +636,17 @@ class MonitorPane(Vertical):
             if all_hooks:
                 cells.append(Text(p["name"], no_wrap=True, overflow="ellipsis"))
             cells.append(Text(method, no_wrap=True, overflow="ellipsis"))
-            table.add_row(*cells, key=f"{p['id']}:{method}")
+            key = f"{p['id']}:{method}"
+            if replace_rows:
+                table.add_row(*cells, key=key)
+            else:
+                for column, cell in zip(table.columns, cells):
+                    if table.get_cell(key, column) != cell:
+                        table.update_cell(key, column, cell)
         if table.row_count:
             row = table.get_row_index(selected_key) if selected_key in table.rows else min(previous, table.row_count - 1)
-            table.move_cursor(row=row)
+            if replace_rows:
+                table.move_cursor(row=row)
         table.display = bool(table.row_count)
         empty = self.query_one("#monitor_hooks_empty", Label)
         empty.display = not table.row_count
@@ -675,21 +686,21 @@ class MonitorPane(Vertical):
     def refresh_controls(self):
         p = self.profile()
         connecting = self.app._connection_state == "connecting"
-        self.query_one("#monitor_new", Button).disabled = connecting
+        self.query_one("#monitor_new", OperationButton).set_state(pending=connecting, disabled=False)
         actions = self.query_one("#monitor_profile_actions", Button)
         actions.display = p is not None or bool(self.missing_profiles())
-        actions.disabled = connecting
+        actions.set_state(pending=connecting, disabled=False)
         add = self.query_one("#monitor_add", Button)
         add.display = p is not None
-        add.disabled = connecting
+        add.set_state(pending=connecting, disabled=False)
         for key in ("edit", "remove"):
             button = self.query_one(f"#monitor_{key}", Button)
             button.display = p is not None
-            button.disabled = connecting or not (p and p["hooks"])
+            button.set_state(pending=connecting, disabled=not (p and p["hooks"]))
         restore = self.query_one("#monitor_restore", Button)
         missing = len(missing_default_hooks(p))
         restore.display = self.query_one("#monitor_hook_restore_group").display = bool(missing)
-        restore.disabled = connecting
+        restore.set_state(pending=connecting, disabled=False)
         toolbar = self.query_one("#monitor_hook_actions")
         if missing:
             set_button_label(restore, f"Restore missing hooks ({missing})")

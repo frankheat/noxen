@@ -12,6 +12,7 @@ from textual.widgets import Button, Input, Label, OptionList, RichLog, Rule, Sel
 from textual.widgets.option_list import Option
 
 from noxen.loading_status import LoadingStatus
+from noxen.operation_button import OperationButton
 from noxen.modals import ModalButton
 from noxen.monitor_ui import RecordingDialog
 from noxen.sender import SenderError, render_sender_detail, validate_request
@@ -305,10 +306,11 @@ class SenderPane(Vertical):
         status.show_progress("Loading request…")
         for button in ("#sender_send", "#sender_cancel_run", "#sender_run_older", "#sender_run_newer",
                        "#sender_result_raw", "#sender_result_details"):
-            self.query_one(button, Button).disabled = True
-        self._result_record = self._result_shown = None
-        self.query_one("#sender_result_title", Label).update("Result")
-        self.query_one("#sender_run_detail", RichLog).clear()
+            self.query_one(button, OperationButton).set_state(pending=True)
+        # Keep the displayed request/result pair until its replacement is ready.
+        # Keep result controls visually stable too. Their handler rejects actions
+        # until the editor matches the new selection. Resize must not render old data.
+        self._result_record = None
 
     def change_editor_target(self, request_id, run_id):
         """Save the outgoing document before making a different document selectable."""
@@ -355,10 +357,11 @@ class SenderPane(Vertical):
     def update_send_button(self, status=None):
         status = self.service.status() if status is None else status
         row = self.selected()
-        self.query_one("#sender_send", Button).disabled = (
-            self._checking_activity_send or status["state"] != "ready" or status["active_run"] is not None
-            or row is None or not row["request"] or not self.editor_matches_selection()
-        )
+        self.query_one("#sender_send", OperationButton).set_state(
+            pending=self._checking_activity_send or (row is not None and not self.editor_matches_selection()), disabled=(
+            status["state"] != "ready" or status["active_run"] is not None
+            or row is None or not row["request"]
+        ))
 
     def on_text_area_changed(self, event):
         """Edits are saved on their own, a moment after typing stops."""
@@ -574,8 +577,9 @@ class SenderPane(Vertical):
         self.query_one("#sender_state", Label).update(Text(label))
         self.query_one("#sender_disconnect", Button).disabled = status["state"] == "disconnected"
         self.update_send_button(status)
-        self.query_one("#sender_cancel_run", Button).disabled = (
-            not self.editor_matches_selection() or self.service.cancellable_run(self._selected_id) is None
+        self.query_one("#sender_cancel_run", OperationButton).set_state(
+            pending=not self.editor_matches_selection(),
+            disabled=self.service.cancellable_run(self._selected_id) is None,
         )
         if self._retry_save and self._autosave is None:
             self._retry_save = False
@@ -640,9 +644,9 @@ class SenderPane(Vertical):
             run = None
         # Start the editor from the request that was sent in the selected run.
         self.show_request_json(row, run)
-        self.query_one("#sender_run_older", Button).disabled = position >= len(run_ids) - 1
-        self.query_one("#sender_run_newer", Button).disabled = position == 0
-        self.query_one("#sender_cancel_run", Button).disabled = self.service.cancellable_run(self._selected_id) is None
+        self.query_one("#sender_run_older", OperationButton).set_state(disabled=position >= len(run_ids) - 1)
+        self.query_one("#sender_run_newer", OperationButton).set_state(disabled=position == 0)
+        self.query_one("#sender_cancel_run", OperationButton).set_state(disabled=self.service.cancellable_run(self._selected_id) is None)
         same_request = run is not None and (
             sender_json.same_document(self._editor_baseline, sender_json.format_request(run["request"]))
             if self._run_id is not None else sender_json.same_payload(run["request"], row["request"])
@@ -667,8 +671,8 @@ class SenderPane(Vertical):
             self._result_target = target
             self._result_view = "summary"
         for view, disabled in (("raw", not raw_available), ("details", run is None)):
-            button = self.query_one(f"#sender_result_{view}", Button)
-            button.disabled = disabled
+            button = self.query_one(f"#sender_result_{view}", OperationButton)
+            button.set_state(disabled=disabled)
             button.set_class(self._result_view == view, "-selected")
         shown = (target, run and (run["state"], run.get("receivedAt"), run.get("cancellationRequested")),
                  same_request, self._result_view, width, position, count)

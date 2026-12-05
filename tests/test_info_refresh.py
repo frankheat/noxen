@@ -123,6 +123,17 @@ class InfoRefreshTests(IsolatedAppTestCase):
             self.assertEqual(app.query_one("#info_comp_table", DataTable).row_count, 3)
             self.assertEqual(self.warnings(app), [])
 
+    async def test_identical_refresh_keeps_the_existing_views(self):
+        async with self.rig() as (app, pilot, ui, sessions):
+            app._apply_app_info(SNAPSHOT)
+            self.attach(app, sessions, SNAPSHOT)
+            with patch.object(app, "_apply_app_info", wraps=app._apply_app_info) as apply:
+                worker = app._fetch_app_info_worker()
+                ui.publish(await ui.take())
+                await worker.wait()
+                apply.assert_not_called()
+            self.assertEqual(app._app_info, SNAPSHOT)
+
     async def test_current_failed_refresh_warns_once_and_keeps_previous_snapshot(self):
         async with self.rig() as (app, pilot, ui, sessions):
             app._apply_app_info(SNAPSHOT)

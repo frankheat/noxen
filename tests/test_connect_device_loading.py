@@ -33,8 +33,15 @@ class FakeSelect:
         self.options = []
         self.value = None
 
+    @property
+    def _options(self):
+        return self.options
+
     def set_options(self, options):
         self.options = options
+
+    def post_message(self, message):
+        pass
 
     def prevent(self, *_args):
         return nullcontext()

@@ -555,6 +555,14 @@ class MonitorUITests(IsolatedAppTestCase):
                 table = app.query_one("#monitor_hooks", DataTable)
                 report(0, ["Active", "Active"])
                 pane.drain()
+                await pilot.pause()
+                with patch.object(table, "clear", wraps=table.clear) as clear:
+                    report(0, ["Error", "Active"])
+                    pane.drain()
+                    self.assertEqual([table.get_row_at(i)[1] for i in range(2)], ["Error", "Active"])
+                    report(0, ["Active", "Active"])
+                    pane.drain()
+                    clear.assert_not_called()
                 table.move_cursor(row=0)
                 await pilot.click("#monitor_edit")
                 app.screen.query_one("#captureStack", Switch).value = True

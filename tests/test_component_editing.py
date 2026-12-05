@@ -139,6 +139,17 @@ class ComponentEditorTests(IsolatedAppTestCase):
                         await pilot.pause()
                         area = app.query_one("#edit_form").area
                         self.assertIn('"component": "example/example.Old"', area.text)
+                        original = area.text
+                        app._set_edit_forward_pending(True)
+                        self.assertTrue(area.read_only)
+                        self.assertFalse(app.query_one("#edit_form").disabled)
+                        self.assertTrue(app.query_one("#btn_forward").pending)
+                        area.focus()
+                        await pilot.press("x")
+                        self.assertEqual(area.text, original)
+                        app._set_edit_forward_pending(False)
+                        self.assertFalse(area.read_only)
+                        self.assertFalse(app.query_one("#btn_forward").pending)
                         area.load(area.text.replace('"example/example.Old"', '"other/.Target"'))
                         # The short form is expanded; selector and package are not touched.
                         self.assertEqual(app._collect_edit_mods(), [("component", "", "other/other.Target", "")])

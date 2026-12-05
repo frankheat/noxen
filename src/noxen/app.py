@@ -45,6 +45,7 @@ from noxen.app_info import (
 )
 from noxen.agent_loader import ExtraScriptError, HookConfigError, load_extra_script, load_hook_config
 from noxen.loading_status import LoadingStatus
+from noxen.operation_button import OperationButton
 from noxen.db import ProjectDB
 from noxen.mcp_service import MCPService
 from noxen.mcp_ui import MCPPane
@@ -608,15 +609,15 @@ class NoxenApp(App):
         forward_button.label = "Forward"
         forward_button.remove_class("apply-forward")
         self.query_one("#btn_cancel_edit", Button).display = False
-        self.query_one("#btn_cancel_edit", Button).disabled = False
+        self.query_one("#btn_cancel_edit", OperationButton).set_state(disabled=False)
         self.query_one("#btn_edit", Button).display = True
         self.refresh_bindings()
         try:
             still_intercepted = self._intent_blocked
             self.query_one("#btn_edit").disabled = not still_intercepted or self._current_intent_is_null()
             if still_intercepted:
-                self.query_one("#btn_forward", Button).disabled = False
-                self.query_one("#btn_drop", Button).disabled = False
+                self.query_one("#btn_forward", OperationButton).set_state(disabled=False)
+                self.query_one("#btn_drop", OperationButton).set_state(disabled=False)
         except Exception:
             pass
 
@@ -626,10 +627,13 @@ class NoxenApp(App):
             return
         forward = self.query_one("#btn_forward", Button)
         forward.label = "Applying…" if pending else "Apply & Forward"
-        forward.disabled = pending
-        self.query_one("#btn_drop", Button).disabled = pending
-        self.query_one("#btn_cancel_edit", Button).disabled = pending
-        self.query_one("#edit_form").disabled = pending
+        forward.set_state(pending=pending, disabled=False)
+        self.query_one("#btn_drop", OperationButton).set_state(pending=pending, disabled=False)
+        self.query_one("#btn_cancel_edit", OperationButton).set_state(pending=pending, disabled=False)
+        area = self.query_one("#edit_form", JsonRequestEditor).area
+        area.read_only = pending
+        if pending:
+            area.close_completions()
         self.refresh_bindings()
 
     def _restore_editor_after_forward_failure(self, message: str) -> None:
@@ -1052,8 +1056,8 @@ class NoxenApp(App):
                         yield LoadingStatus("", id="home_error")
                         yield Rule(classes="section_separator")
                         with Horizontal(id="home_btn_row"):
-                            yield Button("Connect", id="home_btn", classes="confirm")
-                            yield Button("Disconnect", id="home_disconnect", classes="danger", disabled=True)
+                            yield OperationButton("Connect", id="home_btn", classes="confirm")
+                            yield OperationButton("Disconnect", id="home_disconnect", classes="danger", disabled=True)
             with TabPane(" Intercept ", id="tab_intercept"):
                 yield Horizontal(
                     Button(
@@ -1061,11 +1065,11 @@ class NoxenApp(App):
                         id="intercept_toggle",
                         classes="intercept-on" if self._intercept_mode else "intercept-off",
                     ),
-                    Button("Forward", id="btn_forward", variant="default", disabled=True),
-                    Button("Drop", id="btn_drop", variant="default", disabled=True),
+                    OperationButton("Forward", id="btn_forward", variant="default", disabled=True),
+                    OperationButton("Drop", id="btn_drop", variant="default", disabled=True),
                     Button("✎", id="btn_edit", disabled=True),
-                    Button("Cancel edit", id="btn_cancel_edit"),
-                    Button("Read Cursor", id="btn_read_cursor", disabled=True),
+                    OperationButton("Cancel edit", id="btn_cancel_edit"),
+                    OperationButton("Read Cursor", id="btn_read_cursor", disabled=True),
                     Label("", id="intercept_header_spacer"),
                     ModalButton("Filters", id="btn_intercept_filters"),
                     ModalButton("Stack", id="btn_intercept_stack"),
@@ -1346,8 +1350,8 @@ class NoxenApp(App):
         self.query_one("#session_bar").add_class("connecting")
         self.query_one("#session_info", Label).update(f"Connecting to {target}  ·  {device_id}…")
         self.query_one("#home_btn", Button).label = "Connecting…"
-        self.query_one("#home_btn", Button).disabled = True
-        self.query_one("#home_disconnect", Button).disabled = True
+        self.query_one("#home_btn", OperationButton).set_state(pending=True)
+        self.query_one("#home_disconnect", OperationButton).set_state(pending=True)
 
         self.db.set_info("target", target)
         self.db.set_info("device_id", device_id)
@@ -1628,8 +1632,8 @@ class NoxenApp(App):
                 self.query_one("#session_bar").remove_class("connecting")
                 self.query_one("#session_bar").add_class("connected")
                 self.query_one("#home_btn", Button).label = "Connect"
-                self.query_one("#home_btn", Button).disabled = True
-                self.query_one("#home_disconnect", Button).disabled = False
+                self.query_one("#home_btn", OperationButton).set_state(disabled=True)
+                self.query_one("#home_disconnect", OperationButton).set_state(disabled=False)
                 self.query_one("#home_error", Label).update("")
                 if open_intercept:
                     self.query_one("#main_tabs", TabbedContent).active = "tab_intercept"
@@ -1690,8 +1694,8 @@ class NoxenApp(App):
                 self.query_one("#session_bar").add_class("connection-error")
                 self.query_one("#session_info", Label).update("Not connected")
                 self.query_one("#home_btn", Button).label = "Connect"
-                self.query_one("#home_btn", Button).disabled = False
-                self.query_one("#home_disconnect", Button).disabled = True
+                self.query_one("#home_btn", OperationButton).set_state(disabled=False)
+                self.query_one("#home_disconnect", OperationButton).set_state(disabled=True)
                 self.query_one("#home_error", Label).update(message)
             except Exception:
                 pass
@@ -1727,8 +1731,8 @@ class NoxenApp(App):
                 self.query_one("#session_bar").remove_class("hook-warning")
                 self.query_one("#session_info", Label).update("Not connected")
                 self.query_one("#home_btn", Button).label = "Connect"
-                self.query_one("#home_btn", Button).disabled = False
-                self.query_one("#home_disconnect", Button).disabled = True
+                self.query_one("#home_btn", OperationButton).set_state(disabled=False)
+                self.query_one("#home_disconnect", OperationButton).set_state(disabled=True)
             except Exception:
                 pass
             self._clear_intercept_output()
@@ -1771,8 +1775,8 @@ class NoxenApp(App):
             self.query_one("#session_bar").remove_class("hook-warning")
             self.query_one("#session_info", Label).update("Not connected")
             self.query_one("#home_btn", Button).label = "Connect"
-            self.query_one("#home_btn", Button).disabled = False
-            self.query_one("#home_disconnect", Button).disabled = True
+            self.query_one("#home_btn", OperationButton).set_state(disabled=False)
+            self.query_one("#home_disconnect", OperationButton).set_state(disabled=True)
         except Exception:
             pass
         self._clear_intercept_output()
@@ -1823,7 +1827,8 @@ class NoxenApp(App):
             if not is_current():
                 return
             if info is not None:
-                self._apply_app_info(info)
+                if info != self._app_info:
+                    self._apply_app_info(info)
                 return info
             else:
                 self.write_log(log_warning("App info not ready yet — use Refresh", "info"))
@@ -2051,8 +2056,7 @@ class NoxenApp(App):
         disabled = self.provider_service.busy or record.get("cursor") is not None or self._edit_mode
         if button.display != visible:
             button.display = visible
-        if button.disabled != disabled:
-            button.disabled = disabled
+        button.set_state(pending=self.provider_service.busy, disabled=disabled)
         if record.get("phase") == "response":
             edit_button = self.query_one("#btn_edit", Button)
             edit_disabled = ("editableResult" not in record and record.get("cursor") is None) or not self._intent_blocked
@@ -2556,8 +2560,8 @@ class NoxenApp(App):
                     self._set_intercept_action_button_classes(fwd)
                     self._set_intercept_action_button_classes(drp)
                     self._set_intercept_action_button_classes(edit)
-                fwd.disabled = not is_intercepted
-                drp.disabled = not is_intercepted
+                fwd.set_state(disabled=not is_intercepted)
+                drp.set_state(disabled=not is_intercepted)
                 edit.disabled = not is_intercepted or self._current_intent_is_null()
                 if not is_intercepted and self._edit_mode:
                     self._exit_edit_mode()

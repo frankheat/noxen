@@ -280,7 +280,8 @@ class ConnectionFeedbackTests(IsolatedAppTestCase):
 
                     self.assertEqual(app.query_one("#main_tabs").active, "tab_home")
                     self.assertEqual(app._connection_state, "connecting")
-                    self.assertTrue(app.query_one("#home_btn", Button).disabled)
+                    self.assertTrue(app.query_one("#home_btn", Button).pending)
+                    self.assertFalse(app.query_one("#home_btn", Button).disabled)
                     self.assertEqual(str(app.query_one("#home_btn", Button).label), "Connecting…")
                     button = app.query_one("#home_btn", Button)
                     self.assertGreaterEqual(button.content_region.width, len("Connecting…") + 2)  # Fits, spaced.

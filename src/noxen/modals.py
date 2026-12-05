@@ -31,10 +31,11 @@ from noxen.history_columns import (
 from noxen.rendering import format_capture_time
 from noxen.textual_compat import is_select_empty
 from noxen.toggle_row_table import ToggleRowTable
+from noxen.operation_button import OperationButton
 from noxen.ui_theme import enabled_cell, themed_markup
 
 
-class ModalButton(Button):
+class ModalButton(OperationButton):
     """Open a modal without moving keyboard focus on mouse clicks."""
 
     FOCUS_ON_CLICK = False

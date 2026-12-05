@@ -7,7 +7,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from textual.errors import NoWidget
-from textual.widgets import TabbedContent, Input, Label, OptionList, Select
+from textual.widgets import Button, TabbedContent, Input, Label, OptionList, Select
 
 from noxen.app import NoxenApp
 from noxen import sender_ui
@@ -29,6 +29,70 @@ async def settle(pilot, condition, timeout=5.0):
 
 
 class SenderUITests(IsolatedAppTestCase):
+    async def test_run_navigation_keeps_displayed_result_until_replacement_is_ready(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "run-refresh"),
+                                       skip_device_scan=True))
+        async with app.run_test(size=(130, 42)) as pilot:
+            request = app.sender_service.save_request("Notes", {"operation": "query", "uri": "content://demo/notes"})
+            record = {
+                "request_id": request["id"], "revision": request["revision"], "name": request["name"],
+                "request": request["request"], "sender": {"package": "dev.example", "uid": 10001, "pid": 1},
+                "device": "emulator", "createdAt": "host time", "state": "returned",
+                "result": {"kind": "cursor", "columns": ["title"], "rows": [], "truncated": False},
+            }
+            older = app.db.create_sender_run("older", record)
+            app.db.create_sender_run("newer", record)
+            app.query_one("#main_tabs").active = "tab_sender"
+            pane = app.query_one(SenderPane)
+            await settle(pilot, lambda: pane.editor_matches_selection() and pane._result_record is not None)
+            result = pane.query_one("#sender_run_detail")
+            title = pane.query_one("#sender_result_title", Label)
+            before = [line.text for line in result.lines]
+            self.assertTrue(before)
+            old_title, old_text = str(title.render()), pane.editor.area.text
+            controls = [pane.query_one(f"#sender_{name}", Button) for name in (
+                "send", "cancel_run", "run_older", "run_newer", "result_raw", "result_details")]
+            availability = [button.disabled for button in controls]
+            entered, release = asyncio.Event(), asyncio.Event()
+            original_io = sender_ui.sender_io
+
+            async def delayed(callback, *args):
+                if callback == app.db.sender_requests:
+                    entered.set()
+                    await release.wait()
+                return await original_io(callback, *args)
+
+            with patch.object(sender_ui, "sender_io", side_effect=delayed):
+                pane.browse_runs(1)
+                await asyncio.wait_for(entered.wait(), 5)
+                try:
+                    await pilot.pause()
+                    self.assertEqual([line.text for line in result.lines], before)
+                    self.assertEqual(str(title.render()), old_title)
+                    self.assertEqual(pane.editor.area.text, old_text)
+                    self.assertTrue(pane.editor.area.read_only)
+                    self.assertEqual([button.disabled for button in controls], availability)
+                    self.assertTrue(all(button.pending for button in controls))
+                    for button in controls:
+                        button.press()
+                    await pilot.pause()
+                    self.assertEqual(pane._run_id, older)
+                    self.assertTrue(pane.query_one("#sender_send").pending)
+                    pane.render_run_result()
+                    for name in ("raw", "details"):
+                        button = pane.query_one(f"#sender_result_{name}", Button)
+                        self.assertFalse(button.disabled)
+                        await pane.on_button_pressed(Button.Pressed(button))
+                        self.assertEqual(pane._result_view, "summary")
+                        self.assertEqual([line.text for line in result.lines], before)
+                finally:
+                    release.set()
+                await settle(pilot, lambda: pane.editor_matches_selection() and pane._result_record is not None)
+            self.assertEqual(pane._editor_run_id, older)
+            self.assertNotEqual(str(title.render()), old_title)
+            self.assertTrue(result.lines)
+            self.assertFalse(pane.editor.area.read_only)
+
     async def test_sender_load_does_not_publish_after_a_child_is_unmounted(self):
         app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "sender-close"),
                                        skip_device_scan=True))
@@ -150,7 +214,7 @@ class SenderUITests(IsolatedAppTestCase):
                 await asyncio.wait_for(entered.wait(), 3)
                 self.assertEqual(pane.editor_target, (row["id"], ids[0]))
                 self.assertTrue(area.read_only)
-                self.assertTrue(pane.query_one("#sender_run_newer").disabled)
+                self.assertTrue(pane.query_one("#sender_run_newer").pending)
                 area.focus()
                 area.move_cursor(area.document.end)
                 await pilot.press("x")
@@ -906,10 +970,10 @@ class SenderUITests(IsolatedAppTestCase):
                 self.assertTrue(await pilot.click(first_tab, offset=(2, 1)))
                 send_button = pane.query_one("#sender_send")
                 await settle(pilot, lambda: pane._editor_key is not None and pane._editor_key[0] == first["id"]
-                             and not send_button.disabled)
+                             and not send_button.disabled and not send_button.pending)
                 self.assertIn('"extras": {⋯₁}', area.text)
                 self.assertTrue(await pilot.click(send_button, offset=(2, 1)))
-                await settle(pilot, lambda: bool(sent) and not send_button.disabled and not pane.editor_dirty())
+                await settle(pilot, lambda: bool(sent) and not send_button.disabled and not send_button.pending and not pane.editor_dirty())
                 self.assertEqual(len(sent), 1)
                 self.assertEqual(sent[0]["intent"], {"action": "test.PING",
                                                      "extras": {"tok": {"type": "String", "value": ""}}})
@@ -934,7 +998,7 @@ class SenderUITests(IsolatedAppTestCase):
                 pane._requests = service.db.sender_requests()
                 self.assertIsNone(pane.save_editor())
                 pane.select_request(first["id"])
-                await settle(pilot, lambda: not send_button.disabled)
+                await settle(pilot, lambda: not send_button.disabled and not send_button.pending)
                 self.assertTrue(pane.editor_matches_selection())
 
                 # Send validates the visible text even before autosave can run.
