@@ -4,13 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from rich.text import Text
 
 from noxen.app import NoxenApp
 from noxen.db import ProjectDB
-from noxen.exporting import write_history_export
 from noxen.intent_mods import apply_mods_to_intent, confirmed_modification, diff_intents
 from noxen.rendering import render_intent_detail
 from tests.ui_test_case import IsolatedAppTestCase
@@ -82,17 +80,13 @@ class FidelityDBTests(unittest.TestCase):
         self.db.close()
         return self.db.open_existing()
 
-    def test_empty_null_and_missing_mime_round_trip_and_export(self):
+    def test_empty_null_and_missing_mime_round_trip(self):
         snapshots = [intent(), intent(action=None, data=None, mimeType=None, package=None), intent()]
         del snapshots[2]["mimeType"]
         for info in snapshots:
             self.save(info)
         stored = self.reopen()
         self.assertEqual([row["intent"] for row in stored], snapshots)
-        output = str(self.path.with_suffix(".json"))
-        with patch("noxen.exporting.timestamped_filename", return_value=output):
-            write_history_export(stored)
-        self.assertEqual([row["intent"] for row in json.loads(Path(output).read_text())], snapshots)
         self.assertNotIn("emptyMimeType", stored[0]["intent"])
 
     def test_modification_to_and_from_empty_removes_stale_marker(self):

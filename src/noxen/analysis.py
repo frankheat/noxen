@@ -30,7 +30,7 @@ def run_analysis(apk_path, output_file):
         return
     print(f"[*] Analyzing {apk_path}...")
     try:
-        a, d_list, dx = AnalyzeAPK(apk_path)
+        a, d_list, _ = AnalyzeAPK(apk_path)
     except Exception as e:
         print(f"[!] Analysis failed: {e}")
         return

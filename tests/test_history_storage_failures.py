@@ -1,6 +1,5 @@
 import asyncio
 import copy
-import json
 import sqlite3
 import tempfile
 import unittest
@@ -14,7 +13,6 @@ from tests.ui_test_case import IsolatedAppTestCase, SettingsIsolationMixin
 
 from noxen.app import NoxenApp
 from noxen.db import ProjectDB
-from noxen.exporting import write_history_export
 from noxen.frida_session import ModificationResume, SessionConfig
 from noxen.rendering import render_intent_detail
 
@@ -62,12 +60,9 @@ class HistoryStorageFailureTests(SettingsIsolationMixin, unittest.TestCase):
         self.assertEqual(self.app._current_decision_id, "decision-current")
         self.assertEqual(self.app._current_intercept_id, first)
         self.assertIn("STORAGE WARNING", render_intent_detail(self.app._current_intercepted_entry))
-        export_path = Path(self.directory.name) / "history.json"
-        with patch("noxen.exporting.timestamped_filename", return_value=str(export_path)):
-            write_history_export(self.app._all_intents)
-        exported = json.loads(export_path.read_text())
-        self.assertEqual(exported[1]["intent"]["action"], "CURRENT")
-        self.assertIn("persistence_error", exported[1])
+        unsaved = self.app._all_intents[1]
+        self.assertEqual(unsaved["intent"]["action"], "CURRENT")
+        self.assertIn("persistence_error", unsaved)
         self.assertEqual([e["intent"]["action"] for e in self.app.db._load_all()], ["PREVIOUS", "RECOVERED"])
         self.app.write_log.assert_called()
 

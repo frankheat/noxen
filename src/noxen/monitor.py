@@ -668,10 +668,6 @@ def _argument_names(event):
     return ()
 
 
-def event_detail(event):
-    return render_event_detail(event).plain
-
-
 def render_event_detail(event) -> Text:
     text = Text(overflow="fold")
 

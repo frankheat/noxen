@@ -1,15 +1,12 @@
 import copy
-import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from rich.text import Text
 
 from noxen.db import ProjectDB
-from noxen.exporting import write_history_export
 from noxen.filters import FilterManager
 from noxen.rendering import (
     entry_to_filter_context,
@@ -74,7 +71,7 @@ class IntentFlagsDBTests(unittest.TestCase):
                 self.assertEqual([r[0] for r in conn.execute("SELECT flags FROM intents ORDER BY id")],
                                  [p[1] for p in pairs])
 
-    def test_search_rendering_filtering_and_json_export_are_stable(self):
+    def test_search_rendering_and_filtering_are_stable(self):
         entries = [self.entry(flags) for flags in (0, 1, 0xC3, None)]
         for entry in entries:
             entry["id"] = self.db.save_intent(entry)
@@ -89,11 +86,6 @@ class IntentFlagsDBTests(unittest.TestCase):
                 self.assertEqual(entry_to_filter_context(loaded), entry_to_filter_context(original))
                 self.assertEqual(rules.is_visible(entry_to_filter_context(loaded)),
                                  rules.is_visible(entry_to_filter_context(original)))
-        export_path = str(Path(self.path).with_suffix(".json"))
-        with patch("noxen.exporting.timestamped_filename", return_value=export_path):
-            write_history_export(stored)
-        exported = json.loads(Path(export_path).read_text())
-        self.assertEqual([e["intent"]["flags"] for e in exported], [0, 1, 0xC3, None])
 
     def test_clipdata_grant_summary_keeps_none_distinct_from_unavailable(self):
         for flags, expected in ((0, "none"), (None, "unavailable"), (1, "READ")):

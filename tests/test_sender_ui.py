@@ -578,12 +578,12 @@ class SenderUITests(IsolatedAppTestCase):
                 await pilot.click("#recording_cancel")
                 await pilot.resize_terminal(120, 45)
                 await pilot.pause()
-                self.assertEqual(app.db.sender_runs(), [])
+                self.assertEqual(app.db.sender_run_summaries(), [])
                 await pilot.click("#sender_send")
                 await pilot.pause()
                 await pilot.click("#recording_confirm")
                 await pilot.pause()
-                runs = app.db.sender_runs()
+                runs = app.db.sender_run_summaries()
                 self.assertEqual(len(runs), 1)
                 app.mcp_service.enabled = True
                 context = await app.mcp_service.invoke("check_sender_activity_context", expected_sender=service.token)
@@ -721,7 +721,7 @@ class SenderUITests(IsolatedAppTestCase):
                 for _ in range(2):
                     await pilot.click("#sender_send")
                     await pilot.pause(0.6)
-                runs = [run["id"] for run in service.db.sender_runs()]
+                runs = [run["id"] for run in service.db.sender_run_summaries()]
                 self.assertEqual(str(title.renderable if hasattr(title, "renderable") else title.content), "Result · run 2 of 2")
                 self.assertTrue(pane.query_one("#sender_run_newer").disabled)
                 await pilot.click("#sender_run_older")
@@ -836,7 +836,7 @@ class SenderUITests(IsolatedAppTestCase):
                     await settle(pilot, lambda: names() == list(remaining))
                     self.assertEqual(names(), list(remaining))
                     self.assertNotIsInstance(app.screen, RecordingDialog)
-                    self.assertEqual({run["id"] for run in app.db.sender_runs()}, {runs[name] for name in remaining})
+                    self.assertEqual({run["id"] for run in app.db.sender_run_summaries()}, {runs[name] for name in remaining})
 
                 # Only the directions that have tabs are offered.
                 _, labels = await open_menu("A")
@@ -861,7 +861,7 @@ class SenderUITests(IsolatedAppTestCase):
                 await settle(pilot, lambda: names() == ["1"] and app.focused is pane.editor.area)
                 self.assertEqual(names(), ["1"])
                 self.assertEqual(pane.selected()["request"], {})
-                self.assertEqual(app.db.sender_runs(), [])
+                self.assertEqual(app.db.sender_run_summaries(), [])
                 self.assertEqual(pane.editor.area.text, NEW_REQUEST_TEXT)
                 self.assertIs(app.focused, pane.editor.area)  # Like +: the operations are listed.
                 # Removed elsewhere (e.g. over MCP), the last request is replaced too.

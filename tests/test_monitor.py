@@ -15,7 +15,7 @@ from noxen.app import NoxenApp
 from noxen.db import ProjectDB
 from noxen.history_table import HistoryTable
 from noxen.monitor import (PROFILE_FORMAT_VERSION, argument_type, default_profiles,
-                           enabled_hooks, event_detail, load_profiles, render_event_detail, signature,
+                           enabled_hooks, load_profiles, render_event_detail, signature,
                            validate_hook, validate_profiles)
 from noxen.monitor_ui import ALL_HOOKS_ROW, MonitorPane
 from noxen.rendering import history_row_texts, payload_to_history_entry, render_intent_detail
@@ -190,7 +190,7 @@ class MonitorModelTests(unittest.TestCase):
                 self.assertEqual(history["captureSession"], sql["captureSession"])
                 self.assertEqual((history["captureSequence"], sql["captureSequence"]), (1, 2))
                 history_detail = render_intent_detail(history)
-                monitor_detail = event_detail(sql)
+                monitor_detail = render_event_detail(sql).plain
                 timestamp = "1970-01-01 00:00:00.123 UTC"
                 self.assertIn(
                     f"{timestamp} [dim]|[/dim] PENDING\n\n  [dim]Capture order :[/dim] Session 3 · #1",
@@ -385,7 +385,7 @@ class MonitorModelTests(unittest.TestCase):
 
     def test_incoming_provider_detail_names_the_caller_and_query_arguments(self):
         text = {"type": "java.lang.String", "value": "title"}
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.content.ContentProvider$Transport",
             "method": "query",
             "types": ["android.content.AttributionSource", "android.net.Uri", "[Ljava.lang.String;",
@@ -403,7 +403,7 @@ class MonitorModelTests(unittest.TestCase):
                 }},
                 {"type": "android.os.ICancellationSignal", "value": None},
             ],
-        })
+        }).plain
         self.assertIn('Provider      : "dev.example.NotesProvider"', detail)
         self.assertIn("Caller UID    : 10123", detail)
         self.assertIn('Caller [android.content.AttributionSource] : "dev.example.caller"', detail)
@@ -413,14 +413,14 @@ class MonitorModelTests(unittest.TestCase):
         self.assertIn("    Sort order [java.lang.String] : null", detail)
 
     def test_parcel_file_descriptor_open_decodes_the_mode(self):
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.os.ParcelFileDescriptor", "method": "open", "types": ["java.io.File", "int"],
             "arguments": [{"type": "java.io.File", "value": "/data/report"}, {"type": "int", "value": 0x3C000000}],
-        })
+        }).plain
         self.assertIn("Open mode [int] : 0x3C000000 (READ_WRITE | CREATE | TRUNCATE)", detail)
 
     def test_uri_grant_detail_names_the_destination_and_decodes_flags(self):
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.app.ContextImpl",
             "method": "grantUriPermission",
             "types": ["java.lang.String", "android.net.Uri", "int"],
@@ -429,24 +429,24 @@ class MonitorModelTests(unittest.TestCase):
                 {"type": "android.net.Uri", "value": "content://example/report"},
                 {"type": "int", "value": 0x81},
             ],
-        })
+        }).plain
         self.assertIn('Target package [java.lang.String] : "dev.example.target"', detail)
         self.assertIn("Mode flags [int] : 0x00000081 (READ | PREFIX)", detail)
 
     def test_webview_detail_shows_only_observed_settings(self):
         event = {"class": "android.webkit.WebView", "method": "loadUrl", "webViewId": 3}
-        self.assertNotIn("WEBVIEW SETTINGS OBSERVED", event_detail(event))
-        self.assertIn("No settings observed", event_detail(dict(event, webViewSettings={})))
-        detail = event_detail(dict(event, webViewSettings={
+        self.assertNotIn("WEBVIEW SETTINGS OBSERVED", render_event_detail(event).plain)
+        self.assertIn("No settings observed", render_event_detail(dict(event, webViewSettings={})).plain)
+        detail = render_event_detail(dict(event, webViewSettings={
             "setJavaScriptEnabled": False, "setMixedContentMode": 1,
-        }))
+        })).plain
         self.assertIn("WebView ID    : 3", detail)
         self.assertIn("JavaScript : false", detail)
         self.assertIn("Mixed content : NEVER_ALLOW", detail)
         self.assertNotIn("File access", detail)
 
     def test_process_detail_preserves_argument_boundaries_and_inherited_directory(self):
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "java.lang.ProcessBuilder", "method": "start",
             "processCommand": {
                 "type": "[Ljava.lang.String;", "count": 3,
@@ -456,13 +456,13 @@ class MonitorModelTests(unittest.TestCase):
                 ],
             },
             "workingDirectory": {"type": "java.io.File", "value": None},
-        })
+        }).plain
         self.assertIn("Argument vector : 3 (showing 2)", detail)
         self.assertIn('[1] [java.lang.String] : "one argument"', detail)
         self.assertIn("Working directory : inherited", detail)
 
     def test_dynamic_code_detail_shows_buffer_size_and_context_flags(self):
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "dalvik.system.InMemoryDexClassLoader", "method": "$init",
             "types": ["[Ljava.nio.ByteBuffer;", "java.lang.ClassLoader"],
             "arguments": [
@@ -470,19 +470,19 @@ class MonitorModelTests(unittest.TestCase):
                  "items": [{"type": "java.nio.ByteBuffer", "remainingBytes": 432}]},
                 {"type": "java.lang.ClassLoader", "opaque": True},
             ],
-        })
+        }).plain
         self.assertIn("DEX buffers : 1", detail)
         self.assertIn("[1] [java.nio.ByteBuffer] : 432 bytes remaining", detail)
         self.assertIn("Parent loader [java.lang.ClassLoader] : opaque object", detail)
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.app.ContextImpl", "method": "createPackageContext",
             "types": ["java.lang.String", "int"],
             "arguments": [{"type": "java.lang.String", "value": "example.app"}, {"type": "int", "value": 0x103}],
-        })
+        }).plain
         self.assertIn("Context flags [int] : 0x00000103 (CONTEXT_INCLUDE_CODE | CONTEXT_IGNORE_SECURITY)", detail)
 
     def test_android_log_throwable_overload_and_println_priority(self):
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.util.Log",
             "method": "w",
             "types": ["java.lang.String", "java.lang.Throwable"],
@@ -490,11 +490,11 @@ class MonitorModelTests(unittest.TestCase):
                 {"type": "java.lang.String", "value": "Example"},
                 {"type": "java.lang.IllegalStateException", "opaque": True},
             ],
-        })
+        }).plain
         self.assertIn("Level         : WARN", detail)
         self.assertIn("Throwable [java.lang.IllegalStateException] : opaque object", detail)
         self.assertNotIn("Message [", detail)
-        println = event_detail({
+        println = render_event_detail({
             "class": "android.util.Log",
             "method": "println",
             "types": ["int", "java.lang.String", "java.lang.String"],
@@ -503,22 +503,22 @@ class MonitorModelTests(unittest.TestCase):
                 {"type": "java.lang.String", "value": "Example"},
                 {"type": "java.lang.String", "value": "message"},
             ],
-        })
+        }).plain
         self.assertIn("Priority [int] : 5 (WARN)", println)
 
     def test_intent_profile_reports_requested_flags_and_parcelable_type(self):
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.content.Intent", "method": "addFlags", "types": ["int"],
             "arguments": [{"type": "int", "value": 1}],
-        })
+        }).plain
         self.assertIn("Flags [int] : 0x00000001 (FLAG_GRANT_READ_URI_PERMISSION)", detail)
-        detail = event_detail({
+        detail = render_event_detail({
             "class": "android.content.Intent", "method": "getParcelableExtra",
             "types": ["java.lang.String", "java.lang.Class"],
             "arguments": [{"type": "java.lang.String", "value": "next"},
                           {"type": "java.lang.Class", "value": "android.content.Intent"}],
             "result": {"type": "android.content.Intent", "opaque": True},
-        })
+        }).plain
         self.assertIn('Key [java.lang.String] : "next"', detail)
         self.assertIn('Expected class [java.lang.Class] : "android.content.Intent"', detail)
         self.assertIn("[android.content.Intent] : opaque object", detail)

@@ -1,7 +1,6 @@
 from noxen.stack_format import format_stack_frame
 from datetime import datetime, timedelta, timezone
 import unicodedata
-import json
 from noxen.filters import FilterManager, provider_filter_context
 
 from rich.markup import escape

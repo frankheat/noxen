@@ -1,16 +1,13 @@
 import copy
-import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from rich.text import Text
 
 from noxen.app import NoxenApp
 from noxen.db import ProjectDB
-from noxen.exporting import write_history_export
 from noxen.intent_mods import confirmed_modification
 from noxen.rendering import history_search_matches, render_intent_detail
 from tests.ui_test_case import IsolatedAppTestCase
@@ -31,7 +28,7 @@ def captured_intent():
 
 
 class CaptureStringTests(unittest.TestCase):
-    def test_render_search_database_and_export_keep_the_complete_strings(self):
+    def test_render_search_and_database_keep_the_complete_strings(self):
         info = captured_intent()
         entry = {"timestamp": "2026-10-22T08:00:00Z", "class": "Example", "method": "getIntent", "intent": info}
         with tempfile.TemporaryDirectory() as directory:
@@ -51,10 +48,6 @@ class CaptureStringTests(unittest.TestCase):
                 self.assertIn("Read warning", plain)
                 self.assertNotIn("\0", plain)
                 self.assertNotIn("\x1b", plain)
-                path = str(Path(directory) / "strings.json")
-                with patch("noxen.exporting.timestamped_filename", return_value=path):
-                    write_history_export([stored])
-                self.assertEqual(json.loads(Path(path).read_text())[0]["intent"], info)
             finally:
                 db.close()
 

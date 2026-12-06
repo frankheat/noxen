@@ -1,5 +1,4 @@
 import asyncio
-import json
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,7 +7,6 @@ from textual.widgets import RichLog
 
 from noxen.app import NoxenApp
 from noxen.history_table import HistoryTable
-from noxen.exporting import write_history_export
 from noxen.frida_session import SessionConfig
 from tests.ui_test_case import IsolatedAppTestCase
 
@@ -46,10 +44,8 @@ class HistoryBatchingTests(IsolatedAppTestCase):
                 self.assertEqual(len(app._all_intents), 60)
                 self.assertTrue(all(e["outcome"] == "forwarded" for e in app.db._load_all()))
                 self.assertTrue(app._history_refresh_pending)
-                export_path = self.settings_path.parent / "history.json"
-                with patch("noxen.exporting.timestamped_filename", return_value=str(export_path)):
-                    write_history_export(app._all_intents)
-                self.assertEqual(len(json.loads(export_path.read_text())), 60)
+                page = await app.mcp_service.export_history(limit=60)
+                self.assertEqual([entry["id"] for entry in page["events"]], list(range(60, 0, -1)))
                 app.query_one("#main_tabs").active = "tab_history"
                 await pilot.pause()
                 table = app.query_one("#history_table", HistoryTable)

@@ -1,16 +1,13 @@
 import copy
-import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from rich.text import Text
 
 from noxen.app import NoxenApp
-from noxen.commands import INTERCEPT_COMPLETIONS, parse_intent_command
-from noxen.exporting import write_history_export
+from noxen.commands import parse_intent_command
 from noxen.frida_session import ModificationResume
 from noxen.intent_mods import (
     apply_mods_to_intent, confirmed_modification, diff_intents,
@@ -29,7 +26,7 @@ def intent():
 
 
 class ComponentModificationTests(unittest.TestCase):
-    def test_normalization_and_command_catalog(self):
+    def test_normalization_and_command_parsing(self):
         for value, expected in (("example/.Target", "example/example.Target"),
                                 ("example/other.pkg.Target$Inner", "example/other.pkg.Target$Inner"),
                                 ("example/Target", "example/Target"), ("", "")):
@@ -39,7 +36,6 @@ class ComponentModificationTests(unittest.TestCase):
         self.assertEqual(parse_intent_mod_command(["component", "clear"]),
                          (("component", "", "", ""), None))
         self.assertIsNotNone(parse_intent_command("component example/.Target"))
-        self.assertTrue(any("component clear" in text for text in INTERCEPT_COMPLETIONS))
 
     def test_bad_names_and_extra_arguments_are_rejected_without_existence_checks(self):
         for value in ("missingSlash", "/Class", "pkg/", "pkg/A/B", "pkg/.", "pkg/A B", "pkg/A\x00B"):
@@ -79,7 +75,7 @@ class ComponentModificationTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertFalse(confirmed_modification(original, {"ok": True, "infoIntent": original})[1])
 
-    def test_confirmed_component_only_forward_clear_persistence_search_and_export(self):
+    def test_confirmed_component_only_forward_clear_persistence_and_search(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "component.noxen")
             app, entry, _ = confirmation_tests.ModificationConfirmationTests.make_app(self, path)
@@ -98,10 +94,6 @@ class ComponentModificationTests(unittest.TestCase):
                     self.assertIn("[CHANGES]", Text.from_markup(render_intent_detail(stored)).plain)
                     if value:
                         self.assertTrue(history_search_matches(stored, "other.Target"))
-                    export = str(Path(directory) / "export.json")
-                    with patch("noxen.exporting.timestamped_filename", return_value=export):
-                        write_history_export([stored])
-                    self.assertEqual(json.loads(Path(export).read_text())[0]["intent"]["component"], value)
                 app.db.close()
                 reopened = app.db.open_existing()[0]
                 self.assertIsNone(reopened["intent"]["component"])

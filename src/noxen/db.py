@@ -540,13 +540,6 @@ class ProjectDB:
             ).fetchone()
             return dict(json.loads(row[2]), id=row[0], execution_key=row[1]) if row else None
 
-    def sender_runs(self, before=None, limit=100):
-        with self._lock:
-            return [dict(json.loads(row[2]), id=row[0], execution_key=row[1])
-                    for row in self._require_connection().execute(
-                        "SELECT id, execution_key, payload FROM sender_runs WHERE ? IS NULL OR id<? ORDER BY id DESC LIMIT ?",
-                        (before, before, limit))]
-
     def sender_run_summaries(self, query="", limit=200, sort=("id", True), before=None):
         expressions = {"id": "id", "name": "json_extract(payload, '$.name')",
                        "state": "json_extract(payload, '$.state')",

@@ -23,7 +23,7 @@ from noxen.history_columns import normalize_column_widths
 from noxen.logging_ui import log_success
 from noxen.operation_button import OperationButton
 from noxen.modals import ColumnSelectModal, ExtraKeyModal, ModalButton
-from noxen.monitor import (PROFILE_FORMAT_VERSION, caller_settings, effective_hook, default_profiles, enabled_hooks, event_method_label,
+from noxen.monitor import (PROFILE_FORMAT_VERSION, caller_settings, default_profiles, enabled_hooks, event_method_label,
                            event_search_text, event_sort_value, load_profiles,
                            missing_default_hooks, new_profile, render_event_detail, signature, validate_hook,
                            validate_profiles)

@@ -4,12 +4,10 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from rich.text import Text
 
 from noxen.db import ProjectDB
-from noxen.exporting import write_history_export
 from noxen.rendering import history_search_matches, render_intent_detail
 
 
@@ -35,7 +33,7 @@ class CaptureMetadataDBTests(unittest.TestCase):
         self.db.close()
         return self.db.open_existing()
 
-    def test_omission_count_rendering_search_and_export_survive_reopen(self):
+    def test_omission_count_rendering_and_search_survive_reopen(self):
         metadata = {"count": 70, "capturedCount": 50, "omitted": 20,
                     "error": None, "referenceId": 1}
         entry = self.save(extrasMeta=metadata)
@@ -45,11 +43,6 @@ class CaptureMetadataDBTests(unittest.TestCase):
         self.assertIn("[EXTRAS] (70)", Text.from_markup(render_intent_detail(stored)).plain)
         self.assertTrue(history_search_matches(stored, "omitted"))
         self.assertEqual(history_search_matches(stored, "omitted"), history_search_matches(entry, "omitted"))
-        export_path = str(Path(self.path).with_suffix(".json"))
-        with patch("noxen.exporting.timestamped_filename", return_value=export_path):
-            write_history_export([stored])
-        exported = json.loads(Path(export_path).read_text())
-        self.assertEqual(exported[0]["intent"]["extrasMeta"], metadata)
 
     def test_error_without_extras_and_category_markers_survive_reopen(self):
         entry = self.save(extrasMeta={"count": 0, "capturedCount": 0, "omitted": 0,

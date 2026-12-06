@@ -15,7 +15,6 @@ class SemanticColors:
     info: str
     muted: str
     brand_start: str
-    brand_end: str
 
 
 DARK_COLORS = SemanticColors(
@@ -25,7 +24,6 @@ DARK_COLORS = SemanticColors(
     info="#65B8E8",
     muted="#9AA8A3",
     brand_start="#D967A5",
-    brand_end="#32B77A",
 )
 
 LIGHT_COLORS = SemanticColors(
@@ -35,7 +33,6 @@ LIGHT_COLORS = SemanticColors(
     info="#176A92",
     muted="#56645E",
     brand_start="#8B2E63",
-    brand_end="#126B49",
 )
 
 
