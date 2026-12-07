@@ -740,7 +740,7 @@ class MCPService:
             raise OperationError("decision_id_required: pass expected_decision_id from get_interception")
         if decision_id != app._current_decision_id or (action != "off" and not app._intent_blocked):
             raise OperationError("hold_changed: read get_interception again")
-        if app._edit_mode or app._edit_forward_pending or app._staged_mods:
+        if app._edit_mode or app._edit_forward_pending:
             raise OperationError("draft_pending: finish or cancel the Intent draft in the TUI")
         entry = app._current_intercepted_entry
         if entry and entry.get("provider"):

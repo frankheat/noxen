@@ -6,7 +6,7 @@ from rich.style import Style
 from rich.text import Text
 from textual import events
 from noxen.shortcuts import bindings
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.document._document import Document, EditResult
 from textual.strip import Strip
 from textual.widgets import Label, OptionList, RichLog, TextArea
@@ -404,8 +404,9 @@ class JsonRequestEditor(Vertical):
         border: round $accent; background: $surface; padding: 0;
     }
     JsonRequestEditor > CompletionList > .option-list--option-highlighted { background: $accent 35%; color: $foreground; text-style: bold; }
-    JsonRequestEditor > .json_status { height: 1; color: $foreground-muted; }
-    JsonRequestEditor > .json_status.error { color: $error; }
+    JsonRequestEditor > .json_status_scroll { height: auto; max-height: 4; }
+    JsonRequestEditor .json_status { width: 1fr; height: auto; color: $foreground-muted; }
+    JsonRequestEditor .json_status.error { color: $error; }
     """
 
     def __init__(self, root="request", escape_leaves=True, *, show_status=True, **kwargs):
@@ -417,7 +418,8 @@ class JsonRequestEditor(Vertical):
         yield JsonArea(root=self.root, escape_leaves=self.escape_leaves)
         yield CompletionList()
         if self.show_status:
-            yield Label("", classes="json_status", markup=False)
+            with VerticalScroll(classes="json_status_scroll"):
+                yield Label("", classes="json_status", markup=False)
 
     @property
     def area(self):
@@ -427,6 +429,7 @@ class JsonRequestEditor(Vertical):
         status = self.query_one(".json_status", Label)
         status.set_class(error, "error")
         status.update(Text(message))
+        status.parent.scroll_home(animate=False)
 
     def on_option_list_option_selected(self, event):
         event.stop()

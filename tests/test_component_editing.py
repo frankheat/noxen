@@ -7,11 +7,10 @@ from types import SimpleNamespace
 from rich.text import Text
 
 from noxen.app import NoxenApp
-from noxen.commands import parse_intent_command
 from noxen.frida_session import ModificationResume
 from noxen.intent_mods import (
     apply_mods_to_intent, confirmed_modification, diff_intents,
-    normalize_component, parse_intent_mod_command,
+    normalize_component,
 )
 from noxen.rendering import history_search_matches, render_intent_detail
 from tests import test_modification_confirmation as confirmation_tests
@@ -26,25 +25,18 @@ def intent():
 
 
 class ComponentModificationTests(unittest.TestCase):
-    def test_normalization_and_command_parsing(self):
+    def test_component_normalization(self):
         for value, expected in (("example/.Target", "example/example.Target"),
                                 ("example/other.pkg.Target$Inner", "example/other.pkg.Target$Inner"),
                                 ("example/Target", "example/Target"), ("", "")):
             self.assertEqual(normalize_component(value), expected)
-        self.assertEqual(parse_intent_mod_command(["component", "example/.Target"]),
-                         (("component", "", "example/example.Target", ""), None))
-        self.assertEqual(parse_intent_mod_command(["component", "clear"]),
-                         (("component", "", "", ""), None))
-        self.assertIsNotNone(parse_intent_command("component example/.Target"))
 
-    def test_bad_names_and_extra_arguments_are_rejected_without_existence_checks(self):
+    def test_bad_names_are_rejected_without_existence_checks(self):
         for value in ("missingSlash", "/Class", "pkg/", "pkg/A/B", "pkg/.", "pkg/A B", "pkg/A\x00B"):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     normalize_component(value)
-                self.assertIsNotNone(parse_intent_mod_command(["component", value])[1])
-        self.assertIsNotNone(parse_intent_mod_command(["component", "pkg/A", "extra"])[1])
-        self.assertIsNone(parse_intent_mod_command(["component", "not.installed/.Missing"])[1])
+        self.assertEqual(normalize_component("not.installed/.Missing"), "not.installed/not.installed.Missing")
 
     def test_draft_diff_is_canonical_and_does_not_touch_selector_clip_or_package(self):
         original = intent()
@@ -115,7 +107,7 @@ class ComponentModificationTests(unittest.TestCase):
 
 
 class ComponentEditorTests(IsolatedAppTestCase):
-    async def test_json_editor_component_commands_validation_and_cancel_in_both_themes(self):
+    async def test_json_editor_component_validation_and_cancel_in_both_themes(self):
         app = NoxenApp(SimpleNamespace(project=None,
             new_project=str(self.settings_path.parent / "editor.noxen"), skip_device_scan=True))
         self.addCleanup(app.db.close)
@@ -145,9 +137,7 @@ class ComponentEditorTests(IsolatedAppTestCase):
                         area.load(area.text.replace('"example/example.Old"', '"other/.Target"'))
                         # The short form is expanded; selector and package are not touched.
                         self.assertEqual(app._collect_edit_mods(), [("component", "", "other/other.Target", "")])
-                        mod, _ = parse_intent_mod_command(["component", "clear"])
-                        self.assertIsNone(app._apply_command_mod_to_editor(mod))
-                        self.assertIn('"component": null', area.text)
+                        area.load(area.text.replace('"other/.Target"', 'null'))
                         self.assertEqual(app._collect_edit_mods(), [("component", "", "", "")])
                         area.load(area.text.replace('"component": null', '"component": "bad name"'))
                         with self.assertRaisesRegex(ValueError, "package/class"):

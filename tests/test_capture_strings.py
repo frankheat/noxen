@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,7 +63,7 @@ class CaptureStringTests(unittest.TestCase):
 
 
 class CaptureStringEditorTests(IsolatedAppTestCase):
-    async def test_control_characters_round_trip_exactly_and_commands_edit_the_json(self):
+    async def test_control_characters_round_trip_exactly_when_editing_json(self):
         app = NoxenApp(SimpleNamespace(project=None,
             new_project=str(self.settings_path.parent / "strings.noxen"), skip_device_scan=True))
         self.addCleanup(app.db.close)
@@ -80,10 +81,13 @@ class CaptureStringEditorTests(IsolatedAppTestCase):
             self.assertEqual(app._collect_edit_mods(), [])
             editor.area.load(editor.area.text.replace('"text/plain"', '"text/html"'))
             self.assertEqual(app._collect_edit_mods(), [("mime", "", "text/html", "")])
-            self.assertIsNone(app._apply_command_mod_to_editor(("action", "", "NEW", "")))
+            document = json.loads(editor.area.text)
+            document["action"] = "NEW"
+            editor.area.load(json.dumps(document, indent=4))
             self.assertIn('"action": "NEW"', editor.area.text)
             self.assertIn(r"content://host/a\u0000b", editor.area.text)
-            self.assertIsNone(app._apply_command_mod_to_editor(("extra_rem", "key\0tail", "", "")))
+            del document["extras"]["key\0tail"]
+            editor.area.load(json.dumps(document, indent=4))
             self.assertEqual(app._collect_edit_mods(), [
                 ("action", "", "NEW", ""), ("mime", "", "text/html", ""), ("extra_rem", "key\0tail", "", "")])
             app._exit_edit_mode()

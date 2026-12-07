@@ -113,7 +113,6 @@ class AppLifecycleTests(unittest.TestCase):
             _history_lock=threading.RLock(),
             _find_intent_entry={1: first, 2: second}.get,
             _edit_mode=False,
-            _staged_mods=[],
             _refresh_intercept_display=lambda: None,
             query_one=lambda *_args, **_kwargs: (_ for _ in ()).throw(Exception("no UI")),
         )
@@ -131,7 +130,6 @@ class AppLifecycleTests(unittest.TestCase):
             _current_intercept_id=99,
             _current_decision_id="old-decision",
             _current_intercepted_entry={"id": 99},
-            _staged_mods=[("action", "", "old", "")],
             _write_rich=lambda *_args, **_kwargs: None,
         )
 
@@ -140,14 +138,12 @@ class AppLifecycleTests(unittest.TestCase):
         self.assertIsNone(fake_app._current_intercept_id)
         self.assertIsNone(fake_app._current_intercepted_entry)
         self.assertEqual(fake_app._current_decision_id, "decision-2")
-        self.assertEqual(fake_app._staged_mods, [])
 
     def test_clear_intercept_output_discards_invalid_runtime_state(self):
         fake_app = SimpleNamespace(
             _current_intercepted_entry={"id": 42},
             _current_intercept_id=42,
             _current_decision_id="decision-dead-process",
-            _staged_mods=[("action", "", "modified", "")],
             query_one=lambda *_args, **_kwargs: (_ for _ in ()).throw(Exception("no UI")),
         )
 
@@ -156,7 +152,6 @@ class AppLifecycleTests(unittest.TestCase):
         self.assertIsNone(fake_app._current_intercepted_entry)
         self.assertIsNone(fake_app._current_intercept_id)
         self.assertIsNone(fake_app._current_decision_id)
-        self.assertEqual(fake_app._staged_mods, [])
 
     def test_history_table_applies_saved_column_widths(self):
         table = _FakeHistoryTable()

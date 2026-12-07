@@ -436,6 +436,8 @@ class MCPServiceTests(MCPAppTestCase):
 
     @with_app
     async def test_intercept_decision_rejects_stale_hold_and_preserves_new_hold(self):
+        self.app.query_one("#main_tabs").active = "tab_intercept"
+        await self.pilot.pause()
         self.app._init_session(SimpleNamespace())
         session = self.app.frida_session
         first, second = self.capture("FIRST"), self.capture("SECOND")
@@ -451,12 +453,17 @@ class MCPServiceTests(MCPAppTestCase):
             token = self.service.connection_token()
             with self.assertRaisesRegex(OperationError, "hold_changed"):
                 await self.service.resolve_interception("drop", "old", token)
-            self.app._staged_mods.append(("action", "", "draft", ""))
+            self.app._enter_edit_mode()
+            self.assertTrue(self.app._edit_mode)
+            editor = self.app.query_one("#edit_form").area
+            editor.load(editor.text.replace('"FIRST"', '"draft"'))
             with self.assertRaisesRegex(OperationError, "draft_pending"):
                 await self.service.resolve_interception("drop", "first", token)
             rpc.assert_not_called()
-            self.app._staged_mods.clear()
+            self.app._exit_edit_mode()
+            await self.pilot.pause()
             result = await self.service.resolve_interception("drop", "first", token)
+            await self.pilot.pause()
         self.assertEqual(result["resolved_decision_id"], "first")
         self.assertEqual(result["decision_id"], "second")
         self.assertTrue(result["held"])

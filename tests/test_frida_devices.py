@@ -82,6 +82,7 @@ class FridaDeviceTests(unittest.TestCase):
             scan_devices(module)
         self.assertTrue(bad.closed.is_set())
         self.assertFalse(good.closed.is_set())
+        self.assertEqual(scan, [])
 
     def test_context_survives_a_cleanup_that_outlives_its_session_owner(self):
         manager = Manager([])

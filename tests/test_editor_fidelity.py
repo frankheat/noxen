@@ -169,19 +169,16 @@ class FidelityEditorTests(IsolatedAppTestCase):
             self.write(app, {**document, "categories": ["A", " A "]})
             self.assertEqual(app._collect_edit_mods(), [("cat_rem", "", "", "")])  # Only the empty one.
 
-    async def test_commands_preserve_untouched_empty_fields_and_clear_explicitly(self):
+    async def test_editor_preserves_untouched_empty_fields_and_clears_explicitly(self):
         app = self.make_app()
         async with app.run_test(size=(120, 55)) as pilot:
             app.query_one("#main_tabs").active = "tab_intercept"
             await self.open(app, pilot, intent(categories=["A", " A "]))
-            self.assertIsNone(app._apply_command_mod_to_editor(("cat_add", "", "", "")))
-            self.assertEqual(self.shown(app)["categories"], ["A", " A ", ""])
-            self.assertIsNone(app._apply_command_mod_to_editor(("cat_rem", "", " A ", "")))
-            self.assertEqual(self.shown(app)["categories"], ["A", ""])
-            self.assertIsNone(app._apply_command_mod_to_editor(("mime", "", None, "")))  # mime clear
-            document = self.shown(app)
-            self.assertIsNone(document["mimeType"])
-            self.assertEqual(document["action"], "")
-            self.assertEqual(document["data"], "")
-            self.assertIn(("mime", "", None, ""), app._collect_edit_mods())
+            original = self.shown(app)
+            self.assertEqual(original["action"], "")
+            self.assertEqual(original["data"], "")
+            self.write(app, {**original, "categories": ["A", ""], "mimeType": None})
+            self.assertCountEqual(app._collect_edit_mods(), [
+                ("cat_rem", "", " A ", ""), ("cat_add", "", "", ""), ("mime", "", None, ""),
+            ])
 

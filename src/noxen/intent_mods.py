@@ -7,7 +7,6 @@ from collections.abc import Sequence
 # (type, key, value, extra type or nested path). For action, data and MIME type,
 # nested ones included, a None value clears the field and "" sets an empty string.
 IntentMod = tuple[str, str, str | None, str]
-IntentModParseResult = tuple[IntentMod | None, str | None]
 
 NESTED_INTENT_FIELDS = {
     "nested_component": "component",
@@ -17,7 +16,7 @@ NESTED_INTENT_FIELDS = {
 }
 
 
-# Extra types the agent can set, as commands and the JSON editor name them.
+# Extra types the agent can set.
 VALID_EXTRA_TYPES = frozenset((
     "string", "null", "bool", "int", "long", "float", "double", "uri", "component",
     "int[]", "long[]", "float[]", "double[]", "string[]",
@@ -206,57 +205,6 @@ def normalize_component(value: str) -> str:
             or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)):
         raise ValueError("Component must use package/class syntax, e.g. com.example/.MainActivity")
     return package + "/" + (package + name if name.startswith(".") else name)
-
-
-def parse_intent_mod_command(parts: list[str]) -> IntentModParseResult:
-    if not parts:
-        return None, None
-
-    command = parts[0].lower()
-    if command == "component":
-        if len(parts) != 2:
-            return None, "[red]Usage: component <package/class> | component clear[/red]"
-        try:
-            value = "" if parts[1].lower() == "clear" else normalize_component(parts[1])
-        except ValueError as error:
-            return None, f"[red]{error}[/red]"
-        return ("component", "", value, ""), None
-    if command == "action":
-        return _single_value_mod(parts, "action", "[red]Usage: action <val>[/red]")
-    if command == "data":
-        return _single_value_mod(parts, "data", "[red]Usage: data <uri>[/red]")
-    if command == "mime":
-        if len(parts) == 2 and parts[1].lower() == "clear":
-            return ("mime", "", None, ""), None
-        return _single_value_mod(
-            parts,
-            "mime",
-            "[red]Usage: mime <type> | mime clear[/red]",
-        )
-    if command == "+cat":
-        return _single_value_mod(parts, "cat_add", "[red]Usage: +cat <val>[/red]")
-    if command == "-cat":
-        return _single_value_mod(parts, "cat_rem", "[red]Usage: -cat <val>[/red]")
-    if command == "+flag":
-        return _flag_mod(parts, "flag_add", "[red]Usage: +flag <int>[/red]")
-    if command == "-flag":
-        return _flag_mod(parts, "flag_rem", "[red]Usage: -flag <int>[/red]")
-    if command == "+x":
-        return _extra_add_mod(parts)
-    if command == "-x":
-        if len(parts) < 2:
-            return None, "[red]Usage: -x <key>[/red]"
-        return ("extra_rem", parts[1], "", ""), None
-    return None, None
-
-
-def apply_mods_to_entry(entry: dict, mods: list[IntentMod]) -> None:
-    """Apply staged intent modifications to a stored History entry."""
-    if not mods:
-        return
-
-    entry["original_intent"] = copy.deepcopy(entry.get("intent") or {})
-    entry["intent"] = apply_mods_to_intent(entry["original_intent"], mods)
 
 
 def confirmed_modification(
@@ -518,40 +466,6 @@ def parse_flag_value(value: str) -> int | None:
     # Intent flags are a Java int. Accept its signed range and the equivalent
     # unsigned bit-mask notation commonly used for Android flags.
     return parsed if -(1 << 31) <= parsed <= (1 << 32) - 1 else None
-
-
-def _single_value_mod(parts: list[str], mod_type: str, usage: str) -> IntentModParseResult:
-    if len(parts) < 2:
-        return None, usage
-    return (mod_type, "", parts[1], ""), None
-
-
-def _flag_mod(parts: list[str], mod_type: str, usage: str) -> IntentModParseResult:
-    if len(parts) < 2:
-        return None, usage
-    if parse_flag_value(parts[1]) is None:
-        return None, "[red]Flag must be a 32-bit integer or bit mask[/red]"
-    return (mod_type, "", parts[1], ""), None
-
-
-def _extra_add_mod(parts: list[str]) -> IntentModParseResult:
-    if len(parts) < 3:
-        return None, "[red]Usage: +x [type] <key> <value>[/red]"
-
-    possible_type = normalize_extra_type(parts[1])
-    if possible_type == "null":
-        if len(parts) != 3:
-            return None, "[red]Usage: +x null <key>[/red]"
-        return ("extra_add", parts[2], "", "null"), None
-    if possible_type is not None:
-        if len(parts) < 4:
-            return None, "[red]Usage: +x [type] <key> <value>[/red]"
-        value = " ".join(parts[3:])
-        error = validate_extra_value(possible_type, value)
-        if error:
-            return None, f"[red]{error}[/red]"
-        return ("extra_add", parts[2], value, possible_type), None
-    return ("extra_add", parts[1], " ".join(parts[2:]), "string"), None
 
 
 def _current_flags(info: dict) -> int:

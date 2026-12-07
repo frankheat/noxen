@@ -228,7 +228,7 @@ class HistoryViewTests(IsolatedAppTestCase):
         async with app.run_test(size=(120, 45)) as pilot:
             table = await self.open_history(app, pilot)
             detail = app.query_one('#history_detail', RichLog)
-            _, divider, _ = app.query_one('#tab_history').query(Rule)
+            divider = app.query_one('#history_split').query_one(Rule)
             table.move_cursor(row=30)
             await pilot.pause()
             selected = table.selected_id
@@ -246,3 +246,18 @@ class HistoryViewTests(IsolatedAppTestCase):
                 await pilot.click('#history_table', offset=(3, 3))
                 self.assert_detail(app, table)
                 selected = table.selected_id
+
+            # A wide-window adjustment must leave room for details when narrowed or shortened.
+            await pilot.resize_terminal(120, 45)
+            app._adjust_history_split(12)
+            await pilot.pause()
+            preferred = table.region.height
+            await pilot.resize_terminal(60, 24)
+            await pilot.pause()
+            self.assertGreaterEqual(table.scrollable_content_region.height, 3)
+            self.assertGreaterEqual(detail.scrollable_content_region.height, 3)
+            self.assertIn(detail.region, app.screen.find_widget(detail).clip)
+            self.assertEqual(table.selected_id, selected)
+            await pilot.resize_terminal(120, 45)
+            await pilot.pause()
+            self.assertEqual(table.region.height, preferred)

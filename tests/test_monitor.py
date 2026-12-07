@@ -895,6 +895,14 @@ class MonitorUITests(IsolatedAppTestCase):
                 actions = app.query_one("#monitor_hook_actions")
                 self.assertTrue(actions.content_region.contains_region(restore_button.region))
                 self.assertGreater(restore_button.region.y, app.query_one("#monitor_remove").region.y)
+                for width in (60, 48):
+                    await pilot.resize_terminal(width, 24)
+                    await pilot.pause()
+                    for button in actions.query("Button"):
+                        if button.display:
+                            self.assertIn(button.region, app.screen.find_widget(button).clip)
+                await pilot.resize_terminal(80, 24)
+                await pilot.pause()
                 await pilot.resize_terminal(120, 24)
                 self.assertTrue(actions.content_region.contains_region(restore_button.region))
                 self.assertEqual(restore_button.region.y, app.query_one("#monitor_remove").region.y)
@@ -914,6 +922,14 @@ class MonitorUITests(IsolatedAppTestCase):
                 self.assertEqual(len(restored["hooks"]), 16)
                 self.assertTrue(restored["enabled"])
                 self.assertFalse(restore_button.display)
+                await pilot.resize_terminal(60, 24)
+                await pilot.pause()
+                for button in actions.query("Button"):
+                    if button.display:
+                        self.assertIn(button.region, app.screen.find_widget(button).clip)
+                await pilot.resize_terminal(80, 24)
+                await pilot.pause()
+
 
                 profiles.move_cursor(row=profiles.get_row_index("java-network"))
                 await pilot.pause()

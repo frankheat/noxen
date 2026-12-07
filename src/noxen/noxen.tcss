@@ -77,7 +77,6 @@ Screen, RichLog, DataTable, VerticalScroll, ScrollableContainer {
     scrollbar-color-active: $success;
 }
 #intercept_header {
-    height: 3;
     color: $foreground;
     padding: 0 1;
     align: left middle;
@@ -162,6 +161,7 @@ Screen, RichLog, DataTable, VerticalScroll, ScrollableContainer {
     width: auto;
 }
 #intercept_header_spacer { width: 1fr; }
+#intercept_view_actions { width: auto; height: 3; }
 TabbedContent {
     height: 1fr;
 }
@@ -200,7 +200,6 @@ TabPane {
     margin: 1 1;
 }
 #log_header {
-    height: 3;
     color: $foreground;
     padding: 0 1;
     align: left middle;
@@ -225,7 +224,6 @@ TabPane {
 }
 .section_separator.-horizontal { margin: 0 1; }
 #history_header {
-    height: 3;
     color: $foreground;
     padding: 0 1;
     align: left middle;
@@ -236,6 +234,7 @@ TabPane {
 #filter_bar_spacer { width: 0; }
 #history_search {
     width: 1fr;
+    min-width: 16;
     margin-right: 1;
 }
 #history_header #btn_columns,
@@ -303,7 +302,7 @@ MCPPane .mcp_field_label { width: 8; height: 3; content-align: left middle; }
 #mcp_start, #mcp_stop { width: auto; min-width: 10; padding: 0 1; margin-right: 1; }
 #mcp_control_group { width: auto; }
 #mcp_help, #mcp_empty, #mcp_activity {
-    height: auto; max-width: 90; color: $foreground-muted;
+    width: 1fr; height: auto; max-width: 90; color: $foreground-muted;
 }
 #mcp_activity { display: none; margin-top: 1; }
 MCPPane .section_separator { margin: 0 0 1 0; }
@@ -482,7 +481,8 @@ Switch.-on > .switch--slider {
     margin: 0;
 }
 #home_error {
-    height: 1;
+    width: 1fr;
+    height: auto;
     color: $error;
     margin-top: 1;
 }
@@ -494,12 +494,13 @@ Switch.-on > .switch--slider {
 }
 #app_footer {
     dock: bottom;
-    height: 1;
+    height: auto;
     background: $background;
 }
-Footer {
+ShortcutFooter {
     dock: none;
-    height: 1;
+    height: auto;
+    overflow: hidden;
     width: 1fr;
     background: transparent;
 }
@@ -515,15 +516,15 @@ Footer {
 /* Info app tab */
 #info_views.empty { height: 2; }
 #info_views.empty > ContentSwitcher { display: none; }
-#info_empty { padding: 1 2; color: $foreground-muted; }
+#info_empty { width: 1fr; padding: 1 2; color: $foreground-muted; }
 .info_controls {
-    height: 3;
     color: $foreground;
     padding: 0 1;
     align: left middle;
 }
 .info_controls Input {
     width: 1fr;
+    min-width: 16;
     margin-right: 1;
 }
 .info_controls Select {
@@ -556,8 +557,11 @@ Footer {
     content-align: left middle;
     margin-left: 1;
 }
-#info_perm_table, #info_comp_table { height: 1fr; margin: 1 1; }
-#info_comp_detail { height: 12; margin: 1 1; background: $surface; }
+#tab_history, #info_view_components { height: 1fr; overflow-y: auto; }
+#info_views > ContentSwitcher { height: 1fr; }
+#info_perm_table { height: 1fr; margin: 1 1; }
+#info_comp_table, #info_comp_detail { height: 1fr; margin: 1 1 0 1; }
+#info_comp_detail { background: $surface; }
 #info_overview_log { height: 1fr; padding: 1 2; }
 
 /* Sender request tabs and panes. */

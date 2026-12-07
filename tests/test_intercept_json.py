@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from noxen.app import NoxenApp
 from noxen.intent_mods import apply_mods_to_intent
-from noxen.intercept_json import apply_mod_to_json, editable_intent, json_to_mods
+from noxen.intercept_json import editable_intent, json_to_mods
 from tests.ui_test_case import IsolatedAppTestCase
 
 
@@ -133,8 +133,6 @@ class InterceptJsonTests(unittest.TestCase):
         self.assertEqual(self.mods(lambda e: e.update(action="X")), [("action", "", "X", "")])
         with self.assertRaisesRegex(ValueError, "not captured in full"):
             self.mods(lambda e: e.update(clipData={"items": []}))
-        with self.assertRaisesRegex(ValueError, "not in the JSON"):
-            apply_mod_to_json(self.shown, ("nested_action", "", "X", '["clipData", 1]'), self.captured)
 
     def test_complete_clipdata_keeps_indices_and_checks_keys(self):
         self.captured["clipData"] = clip_data(self.captured)
@@ -182,21 +180,6 @@ class InterceptJsonTests(unittest.TestCase):
     def test_fields_of_nested_intents_can_change(self):
         self.assertEqual(self.mods(lambda e: e["extras"]["inner"]["value"].update(action="NEW")),
                          [("nested_action", "inner", "NEW", "")])
-
-    def test_commands_typed_while_editing_change_the_json(self):
-        self.assertEqual(apply_mod_to_json(self.shown, ("extra_add", "z", "1,2", "int[]"))["extras"]["z"],
-                         {"type": "int[]", "value": [1, 2]})
-        self.assertEqual(apply_mod_to_json(self.shown, ("extra_add", "t", "t", "bool"))["extras"]["t"],
-                         {"type": "boolean", "value": True})
-        self.assertEqual(apply_mod_to_json(self.shown, ("nested_action", "inner", "Q", ""))
-                         ["extras"]["inner"]["value"]["action"], "Q")
-        self.assertEqual(apply_mod_to_json(self.shown, ("flag_add", "", "0x1", ""))["flags"],
-                         ["FLAG_EXCLUDE_STOPPED_PACKAGES", "FLAG_GRANT_READ_URI_PERMISSION"])
-        self.assertEqual(apply_mod_to_json(self.shown, ("cat_rem", "", "c1", ""))["categories"], [])
-        with self.assertRaisesRegex(ValueError, "cannot be shown in the JSON editor"):
-            apply_mod_to_json(self.shown, ("extra_add", "z", "a/b", "component"))
-        with self.assertRaisesRegex(ValueError, "not in the JSON"):
-            apply_mod_to_json(self.shown, ("nested_action", "missing", "Q", ""))
 
 
 class InterceptJsonEditorTests(IsolatedAppTestCase):
@@ -255,6 +238,42 @@ class InterceptJsonEditorTests(IsolatedAppTestCase):
             self.assertFalse(app._edit_mode)
             self.assertTrue(app.query_one("#intercept_output").display)
             self.assertEqual(app._current_intercepted_entry["intent"], captured())
+
+    async def test_disabling_interception_validates_the_open_draft_before_releasing(self):
+        app = NoxenApp(SimpleNamespace(
+            project=None, new_project=str(self.settings_path.parent / "toggle.noxen"), skip_device_scan=True,
+        ))
+        async with app.run_test(size=(120, 45)) as pilot:
+            app.query_one("#main_tabs").active = "tab_intercept"
+            await pilot.pause()
+            app._init_session(SimpleNamespace())
+            session = app.frida_session
+            with patch.object(session, "is_ready", return_value=True), patch.object(
+                session, "intercept_on"
+            ) as on, patch.object(app, "_resolve_interception", return_value=True) as resolve:
+                await app._intercept_action_worker("on").wait()
+                on.assert_called_once_with()
+                self.assertTrue(app._intercept_mode)
+                entry = {"id": 1, "method": "getIntent", "intent": captured()}
+                app._on_intercept_display("", decision_id="decision", entry=entry)
+                app.set_intercept_state(True)
+                app._enter_edit_mode()
+                await pilot.pause()
+                area = app.query_one("#edit_form").area
+                document = json.loads(area.text)
+                area.load("{")
+                await app._intercept_action_worker("off").wait()
+                resolve.assert_not_called()
+                self.assertTrue(app._edit_mode)
+                self.assertTrue(app._intercept_mode)
+
+                area.load(json.dumps({**document, "action": "EDITED"}))
+                await app._intercept_action_worker("off").wait()
+                resolve.assert_called_once_with(session, "off", "decision", 1, entry, [
+                    ("action", "", "EDITED", ""),
+                ])
+                app._exit_edit_mode()
+                await pilot.pause()
 
 
 if __name__ == "__main__":

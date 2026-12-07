@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from textual.widgets import RichLog, Switch, TabbedContent, TextArea
+from textual.widgets import RichLog, Switch, TabbedContent
 
 from noxen.app import NoxenApp
 from noxen.db import ProjectDB

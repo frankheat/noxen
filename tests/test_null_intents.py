@@ -58,7 +58,7 @@ class NullIntentTests(unittest.TestCase):
 
 
 class NullIntentUITests(IsolatedAppTestCase):
-    async def test_null_disables_editor_and_commands_but_not_forward_or_drop(self):
+    async def test_null_disables_editor_but_not_forward_or_drop(self):
         with tempfile.TemporaryDirectory() as directory:
             app = NoxenApp(SimpleNamespace(new_project=str(Path(directory) / "ui.noxen"),
                                          project=None, skip_device_scan=True))
@@ -77,14 +77,6 @@ class NullIntentUITests(IsolatedAppTestCase):
                     self.assertFalse(app.query_one("#btn_drop", Button).disabled)
                     app._enter_edit_mode()
                     self.assertFalse(app._edit_mode)
-                messages = []
-                app.write_cmd = messages.append
-                app.frida_session = SimpleNamespace(is_ready=lambda: True, cleanup=lambda: None)
-                for command in ("action changed", "data content://example", "mime text/plain",
-                                "+cat example", "+flag 1", "+x key value", "-x key"):
-                    NoxenApp.process_command_worker.__wrapped__(app, command)
-                    self.assertEqual(app._staged_mods, [])
-                    self.assertIn("Intent is null", messages[-1])
                 entry["attackSurface"]["intentPresent"] = True
                 app._on_intercept_display("", 1, "decision-present")
                 await pilot.pause()

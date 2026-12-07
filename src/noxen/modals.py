@@ -33,12 +33,69 @@ from noxen.textual_compat import is_select_empty
 from noxen.toggle_row_table import ToggleRowTable
 from noxen.operation_button import OperationButton
 from noxen.ui_theme import enabled_cell, themed_markup
+from noxen.wrapping_row import WrappingRow
 
 
 class ModalButton(OperationButton):
     """Open a modal without moving keyboard focus on mouse clicks."""
 
     FOCUS_ON_CLICK = False
+
+
+class ConfirmationDialog(ModalScreen):
+    """Keep confirmation buttons visible while longer messages scroll."""
+
+    BINDINGS = [("escape", "dismiss", "Cancel")]
+    DEFAULT_CSS = """
+    ConfirmationDialog { align: center middle; }
+    ConfirmationDialog .confirmation_dialog {
+        width: 85%; max-width: 72; height: auto; max-height: 100%; padding: 1 2;
+        background: $surface; border: solid $foreground-muted;
+    }
+    ConfirmationDialog .confirmation_body { height: auto; overflow-x: hidden; }
+    ConfirmationDialog .confirmation_title { width: 1fr; text-style: bold; }
+    ConfirmationDialog .confirmation_message {
+        width: 1fr; height: auto; margin: 1 0; text-wrap: wrap; text-overflow: fold;
+    }
+    ConfirmationDialog .confirmation_actions { align: right middle; }
+    ConfirmationDialog .confirmation_actions Button { width: auto; margin-left: 1; }
+    """
+
+    def __init__(self, message, confirm, cancel="Cancel", *, prefix, title=None):
+        super().__init__()
+        self.message = message
+        self.confirm = confirm
+        self.cancel = cancel
+        self.prefix = prefix
+        self.title_text = title
+
+    def compose(self):
+        with Vertical(id=f"{self.prefix}_dialog", classes="confirmation_dialog"):
+            with VerticalScroll(classes="confirmation_body"):
+                if self.title_text:
+                    yield Label(self.title_text, id=f"{self.prefix}_title", classes="confirmation_title")
+                yield Label(self.message, id=f"{self.prefix}_message", classes="confirmation_message", markup=False)
+            with WrappingRow(classes="confirmation_actions"):
+                yield Button(self.cancel, id=f"{self.prefix}_cancel")
+                yield Button(self.confirm, id=f"{self.prefix}_confirm")
+
+    def on_mount(self):
+        self.query_one(f"#{self.prefix}_cancel", Button).focus()
+        self.call_after_refresh(self._fit_message)
+
+    def on_resize(self):
+        self.call_after_refresh(self._fit_message)
+
+    def _fit_message(self):
+        dialog = self.query_one(".confirmation_dialog")
+        actions = self.query_one(".confirmation_actions")
+        body = self.query_one(".confirmation_body")
+        # Let the message set the natural dialog height until the footer needs the space.
+        body.styles.max_height = max(1, self.size.height - dialog.styles.gutter.height - actions.size.height)
+
+    def on_button_pressed(self, event):
+        event.stop()
+        self.dismiss(event.button.id == f"{self.prefix}_confirm")
 
 
 class ExtraKeyModal(ModalScreen):
@@ -160,7 +217,9 @@ class FileBrowserModal(ModalScreen):
     FileBrowserModal { align: center middle; }
     #fbm_dialog {
         width: 70;
+        max-width: 95%;
         height: 30;
+        max-height: 95%;
         background: $surface;
         border: solid $foreground-muted;
         padding: 1 2;
@@ -292,7 +351,7 @@ class ColumnSelectModal(ModalScreen):
         border: none;
         color: $foreground-muted;
     }
-    #csm_width_actions { height: 3; margin-top: 1; align: right middle; }
+    #csm_width_actions { margin-top: 1; align: right middle; }
     #csm_width_actions #csm_btn_apply_widths { margin-left: 2; }
     #csm_status { height: 1; margin-top: 1; }
     """
@@ -331,7 +390,7 @@ class ColumnSelectModal(ModalScreen):
                     yield Label("Width", classes="csm_width_label csm_header")
                 for key, label in self._columns:
                     yield self._column_row(key, label)
-            with Horizontal(id="csm_width_actions"):
+            with WrappingRow(id="csm_width_actions"):
                 yield Button("Reset widths", id="csm_btn_reset_widths", classes="danger")
                 yield Button("Apply widths", id="csm_btn_apply_widths", classes="confirm")
             yield Label("", id="csm_status", markup=True)
@@ -431,7 +490,9 @@ class StackModal(ModalScreen):
     StackModal { align: center middle; }
     #sm_dialog {
         width: 40;
+        max-width: 95%;
         height: auto;
+        max-height: 95%;
         background: $surface;
         border: solid $foreground-muted;
         padding: 0 2 1 2;
@@ -555,9 +616,9 @@ class FilterModal(ModalScreen):
     #hfm_remove_row { height: auto; margin-top: 1; }
     #hfm_type_row   { height: auto; margin-top: 1; align: left middle; }
     #hfm_pairs_container { height: auto; margin-top: 1; }
-    .hfm_pair_row { height: 1; margin-bottom: 1; align: left middle; }
+    .hfm_pair_row { margin-bottom: 1; align: left middle; }
     .hfm_field_label { width: auto; margin-right: 1; content-align: left middle; }
-    .hfm_pair_row Input { width: 1fr; }
+    .hfm_pair_row Input, .hfm_pair_value { width: 1fr; min-width: 24; }
     .hfm_pair_rm {
         width: 3;
         height: 1;
@@ -575,7 +636,7 @@ class FilterModal(ModalScreen):
     }
     #hfm_add_ctrl { height: auto; margin-top: 1; align: left middle; }
     #hfm_add_ctrl_spacer { width: 1fr; }
-    #hfm_status { height: 1; margin-top: 1; }
+    #hfm_status { height: auto; margin-top: 1; }
     #hfm_filters_table:focus { border: solid $foreground-muted; background-tint: $surface 0%; }
     """
 
@@ -618,7 +679,7 @@ class FilterModal(ModalScreen):
                 yield Button("✕", id="hfm_btn_close")
             yield Label(self._title, id="hfm_title")
             yield ToggleRowTable(id="hfm_filters_table", cursor_type="row")
-            with Horizontal(id="hfm_remove_row"):
+            with WrappingRow(id="hfm_remove_row"):
                 yield Button("Edit", id="hfm_btn_edit", disabled=True)
                 yield Button("Remove selected", id="hfm_btn_remove", classes="danger", disabled=True)
                 if self._copy_to:
@@ -629,7 +690,7 @@ class FilterModal(ModalScreen):
                 yield Label("Type      :", classes="hfm_field_label")
                 yield type_select
             yield Vertical(id="hfm_pairs_container")
-            with Horizontal(id="hfm_add_ctrl"):
+            with WrappingRow(id="hfm_add_ctrl"):
                 yield Button("+ Add condition", id="hfm_btn_add_pair")
                 yield Label("", id="hfm_add_ctrl_spacer")
                 cancel = Button("Cancel", id="hfm_btn_cancel")
@@ -719,11 +780,11 @@ class FilterModal(ModalScreen):
         field = Input(id=f"hfm_pv_{pid}", placeholder="value  (* wildcards)", value=value, select_on_focus=False)
         choices = FILTER_CHOICES.get(key)
         available = [(item.title(), item) for item in choices or FILTER_CHOICES["event"]]
-        choice = Select(available, id=f"hfm_choice_{pid}", classes="compact_select",
+        choice = Select(available, id=f"hfm_choice_{pid}", classes="compact_select hfm_pair_value",
                         **({"value": value} if choices and value else {}))
         field.display = choices is None
         choice.display = choices is not None
-        row = Horizontal(
+        row = WrappingRow(
             Label("Condition :", classes="hfm_field_label"),
             key_select,
             field,

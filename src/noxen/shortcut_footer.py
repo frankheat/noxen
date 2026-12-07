@@ -2,6 +2,8 @@
 
 from textual.widgets import Footer
 
+from noxen.wrapping_row import WrappingLayout
+
 try:
     from textual.compose import compose
 except ImportError:  # Older Textual footers yield a flat list of keys.
@@ -9,6 +11,12 @@ except ImportError:  # Older Textual footers yield a flat list of keys.
 
 
 class ShortcutFooter(Footer):
+    _wrapping_layout = WrappingLayout()
+
+    @property
+    def layout(self):
+        return self._wrapping_layout
+
     def compose(self):
         # Textual orders visible bindings by focus ancestry, so a focused
         # editor can move its shortcuts ahead of Quit. Reorder only the

@@ -320,10 +320,10 @@ class HistoryStorageFailureUITests(IsolatedAppTestCase):
                             app, "_apply_mods_and_forward_worker",
                             side_effect=lambda mods: NoxenApp._apply_mods_and_forward_worker.__wrapped__(app, mods),
                         ):
-                            NoxenApp.process_command_worker.__wrapped__(app, "forward")
+                            NoxenApp._intercept_action_worker.__wrapped__(app, "forward")
                     else:
                         with patch.object(app, "call_from_thread", side_effect=lambda callback, *args: callback(*args)):
-                            NoxenApp.process_command_worker.__wrapped__(app, "drop")
+                            NoxenApp._intercept_action_worker.__wrapped__(app, "drop")
                     await pilot.pause()
                     self.assertIsNone(app._current_decision_id)
                     self.assertFalse(app._intent_blocked)

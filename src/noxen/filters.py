@@ -4,8 +4,6 @@ import copy
 import os
 from urllib.parse import urlsplit
 
-from tabulate import tabulate
-
 from noxen.provider_fields import provider_arguments
 
 
@@ -177,16 +175,6 @@ class FilterManager:
         if focus_list:
             return self.check_match(context, focus_list)
         return not self.check_match(context, ignore_list)
-
-    def format(self) -> str:
-        with self._lock:
-            if not self._filter_list:
-                return "[dim]No active filters[/dim]"
-            rows = []
-            for f in self._filter_list:
-                rule_str = " ".join([f"{k}={v}" for k, v in f['rule'].items()])
-                rows.append([f['id'], f['type'].upper(), rule_str])
-        return tabulate(rows, headers=["ID", "Type", "Rule"], tablefmt="simple")
 
     @staticmethod
     def check_match(context, filters) -> bool:

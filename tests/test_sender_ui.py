@@ -481,6 +481,23 @@ class SenderUITests(IsolatedAppTestCase):
             self.assertIn("Release notes", rendered())
             self.assertNotIn(f"#{run_id}", rendered())
             self.assertLessEqual(pane.query_one("#sender_result_details").region.right, pane.region.right)
+            await pilot.resize_terminal(80, 24)
+            await pilot.pause()
+            self.assertTrue(pane.can_adjust_detail)
+            self.assertGreaterEqual(pane.editor.area.content_size.height, 5)
+            self.assertGreaterEqual(log.content_size.height, 5)
+            details = pane.query_one("#sender_result_details")
+            self.assertIn(details.region, app.screen.find_widget(details).clip)
+
+            await pilot.resize_terminal(60, 24)
+            await pilot.pause()
+            self.assertFalse(app.check_action("sender_divider", (1,)))
+            self.assertGreater(pane.max_scroll_y, 0)
+            self.assertGreaterEqual(pane.editor.area.content_size.height, 6)
+            self.assertGreaterEqual(log.content_size.height, 6)
+            pane.scroll_end(animate=False, immediate=True)
+            await pilot.pause()
+            self.assertIn(log.region, app.screen.find_widget(log).clip)
 
     async def test_invalid_drafts_survive_autosave_quit_and_reopen_without_becoming_sendable(self):
         path = self.settings_path.parent / "drafts.noxen"

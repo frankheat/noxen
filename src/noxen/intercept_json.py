@@ -20,13 +20,10 @@ from noxen.intent_mods import (
     diff_intents,
     nested_intent_fields,
     nested_intents,
-    nested_mod_path,
     normalize_component,
-    parse_flag_value,
-    split_extra_values,
     validate_extra_value,
 )
-from noxen.sender import SenderError, fields, intent_flag_mask, intent_flags_for_json, string, typed_values, validate_intent
+from noxen.sender import SenderError, fields, intent_flag_mask, string, typed_values, validate_intent
 from noxen.sender_capture import _intent, capture_operation
 
 SCALARS = ("component", "action", "data", "mimeType")
@@ -293,99 +290,3 @@ def _nested_intent(draft, before, after, path):
 
 def _label(path):
     return ".".join(str(part) for part in path)
-
-
-def apply_mod_to_json(intent, mod, captured=None, *, operation=None):
-    """A command typed while the editor is open, applied to the JSON. Raises ValueError when it cannot be shown.
-
-    `captured` is the held Intent: an extra that was not captured in full is not in the JSON,
-    so a command removing it is refused instead of being silently lost.
-    """
-    kind, key, value, extra_type = mod
-    intent = copy.deepcopy(intent)
-    if kind == "component":
-        intent["component"] = normalize_component(value) or None
-    elif kind in ("action", "data", "mime"):
-        intent["mimeType" if kind == "mime" else kind] = value
-    elif kind in ("cat_add", "cat_rem"):
-        categories = [c for c in intent.get("categories") or [] if c != value]
-        intent["categories"] = categories + [value] if kind == "cat_add" else categories
-    elif kind in ("flag_add", "flag_rem"):
-        flag = parse_flag_value(value) & 0xFFFFFFFF
-        previous = intent.get("flags", [])
-        flags = intent_flag_mask(previous, "intent.flags", allow_names=True)
-        mask = flags | flag if kind == "flag_add" else flags & ~flag
-        if isinstance(previous, list) and kind == "flag_rem":
-            intent["flags"] = [name for name in previous
-                               if not intent_flag_mask([name], "intent.flags", allow_names=True) & flag]
-        elif isinstance(previous, list):
-            added = intent_flags_for_json(flag & ~flags, operation)
-            intent["flags"] = previous + added if isinstance(added, list) else mask
-        else:
-            intent["flags"] = mask
-    elif kind == "extra_rem":
-        if key not in (intent.get("extras") or {}) and key in ((captured or {}).get("extras") or {}):
-            raise ValueError(f"Extra {key!r} was not captured in full, so it is not in the JSON; "
-                             "press Escape to close the editor and remove it with -x")
-        (intent.get("extras") or {}).pop(key, None)
-    elif kind == "extra_add":
-        intent["extras"] = dict(intent.get("extras") or {})
-        intent["extras"][key] = _typed(key, value, extra_type)
-    elif kind in NESTED_INTENT_FIELDS:
-        node = _json_node(intent, nested_mod_path(key, extra_type))
-        if node is None:
-            raise ValueError("That nested Intent is not in the JSON")
-        field = NESTED_INTENT_FIELDS[kind]
-        node[field] = normalize_component(value or "") or None if field == "component" else value
-    else:
-        raise ValueError(f"{kind} cannot be applied in the JSON editor")
-    return intent
-
-
-def _typed(key, value, extra_type):
-    """An agent extra written by a command, as a Sender typed value."""
-    if extra_type == "null":
-        return {"type": "String", "value": None}
-    names = {agent: sender for sender, agent in EXTRA_TYPES.items()}
-    if extra_type not in names:
-        raise ValueError(f"A {extra_type} extra cannot be shown in the JSON editor; "
-                         "press Escape to close it and stage the command instead")
-    kind = names[extra_type]
-    items = split_extra_values(value) if kind.endswith("[]") else [value]
-    element = kind.removesuffix("[]")
-    if element == "boolean":
-        converted = [item.lower() in ("true", "t") or (item.lower() not in ("false", "f") and int(item, 0) != 0)
-                     for item in items]
-    elif element == "int":
-        converted = [int(item, 0) for item in items]
-    elif element == "long":
-        converted = [str(int(item, 10)) for item in items]
-    elif element in ("float", "double"):
-        converted = [float(item.rstrip("fFdD")) for item in items]
-    else:
-        converted = items
-    return {"type": kind, "value": converted if kind.endswith("[]") else converted[0]}
-
-
-def _json_node(intent, path):
-    """The JSON Intent at a captured nested path (as `nested_intents` names it), or None."""
-    node, kind, parts = intent, "intent", list(path)
-    while parts:
-        part = parts.pop(0)
-        if kind == "bundle":
-            item = node.get(part) if isinstance(part, str) else None
-            if not isinstance(item, dict):
-                return None
-            node, kind = item.get("value"), {"Intent": "intent", "Bundle": "bundle"}.get(item.get("type"))
-        elif part == "extras":
-            node, kind = node.get("extras"), "bundle"
-        elif part == "selector":
-            node = node.get("selector")
-        elif part == "clipData" and parts:
-            index, items = parts.pop(0), (node.get("clipData") or {}).get("items") or []
-            node = items[index].get("intent") if isinstance(index, int) and 0 <= index < len(items) else None
-        else:
-            return None
-        if not isinstance(node, dict) or kind is None:
-            return None
-    return node if kind == "intent" else None

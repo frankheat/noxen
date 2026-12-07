@@ -2,20 +2,18 @@ import unittest
 
 from noxen.intent_mods import (
     VALID_EXTRA_TYPES,
-    apply_mods_to_entry,
     confirmed_modification,
     apply_mods_to_intent,
     diff_intents,
     normalize_extra_type,
     parse_flag_value,
-    parse_intent_mod_command,
     split_extra_values,
     validate_extra_value,
 )
 
 
 class IntentModsTests(unittest.TestCase):
-    def test_apply_mods_to_entry_records_original_snapshot(self):
+    def test_apply_mods_to_intent_updates_multiple_fields(self):
         entry = {
             "intent": {
                 "action": "old.action",
@@ -30,7 +28,7 @@ class IntentModsTests(unittest.TestCase):
             }
         }
 
-        apply_mods_to_entry(entry, [
+        draft = apply_mods_to_intent(entry["intent"], [
             ("action", "", "new.action", ""),
             ("data", "", "content://new", ""),
             ("mime", "", "application/pdf", ""),
@@ -42,28 +40,28 @@ class IntentModsTests(unittest.TestCase):
             ("extra_add", "added", "42", "int"),
         ])
 
-        self.assertEqual(entry["original_intent"]["action"], "old.action")
-        self.assertEqual(entry["intent"]["action"], "new.action")
-        self.assertEqual(entry["intent"]["data"], "content://new")
-        self.assertEqual(entry["intent"]["mimeType"], "application/pdf")
-        self.assertEqual(entry["intent"]["flags"], 17)
-        self.assertEqual(entry["intent"]["categories"], ["new.category"])
-        self.assertNotIn("remove_me", entry["intent"]["extras"])
+        self.assertEqual(entry["intent"]["action"], "old.action")
+        self.assertEqual(draft["action"], "new.action")
+        self.assertEqual(draft["data"], "content://new")
+        self.assertEqual(draft["mimeType"], "application/pdf")
+        self.assertEqual(draft["flags"], 17)
+        self.assertEqual(draft["categories"], ["new.category"])
+        self.assertNotIn("remove_me", draft["extras"])
         self.assertEqual(
-            entry["intent"]["extras"]["token"],
+            draft["extras"]["token"],
             {"type": "java.lang.String", "value": "new", "noxenType": "string"},
         )
         self.assertEqual(
-            entry["intent"]["extras"]["added"],
+            draft["extras"]["added"],
             {"type": "java.lang.Integer", "value": "42", "noxenType": "int"},
         )
 
-    def test_apply_mods_to_entry_removes_flags(self):
+    def test_apply_mods_to_intent_removes_flags(self):
         entry = {"intent": {"flags": 0x11, "categories": [], "extras": {}}}
 
-        apply_mods_to_entry(entry, [("flag_rem", "", "0x10", "")])
+        draft = apply_mods_to_intent(entry["intent"], [("flag_rem", "", "0x10", "")])
 
-        self.assertEqual(entry["intent"]["flags"], 1)
+        self.assertEqual(draft["flags"], 1)
 
     def test_apply_mods_to_intent_is_pure_and_diff_round_trips(self):
         original = {
@@ -160,33 +158,7 @@ class IntentModsTests(unittest.TestCase):
         self.assertIsNone(parse_flag_value("-2147483649"))
         self.assertIsNone(parse_flag_value("0x100000000"))
 
-    def test_parse_intent_mod_command(self):
-        self.assertEqual(
-            parse_intent_mod_command(["action", "android.intent.action.VIEW"]),
-            (("action", "", "android.intent.action.VIEW", ""), None),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["mime", "application/pdf"]),
-            (("mime", "", "application/pdf", ""), None),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["mime", "clear"]),
-            (("mime", "", None, ""), None),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+x", "string", "token", "hello", "world"]),
-            (("extra_add", "token", "hello world", "string"), None),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+x", "token", "hello", "world"]),
-            (("extra_add", "token", "hello world", "string"), None),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["-x", "token"]),
-            (("extra_rem", "token", "", ""), None),
-        )
-
-    def test_parse_every_adb_extra_type(self):
+    def test_validate_every_adb_extra_type(self):
         types_with_values = {
             "string": "hello", "bool": "t", "int": "0x10", "long": "10",
             "float": "1.5", "double": "2.5", "uri": "content://items/1",
@@ -199,14 +171,8 @@ class IntentModsTests(unittest.TestCase):
         self.assertEqual(VALID_EXTRA_TYPES, set(types_with_values) | {"null"})
         for extra_type, value in types_with_values.items():
             with self.subTest(extra_type=extra_type):
-                self.assertEqual(
-                    parse_intent_mod_command(["+x", extra_type, "key", value]),
-                    (("extra_add", "key", value, extra_type), None),
-                )
-        self.assertEqual(
-            parse_intent_mod_command(["+x", "null", "key"]),
-            (("extra_add", "key", "", "null"), None),
-        )
+                self.assertIsNone(validate_extra_value(extra_type, value))
+        self.assertIsNone(validate_extra_value("null", ""))
 
     def test_adb_flag_aliases_are_accepted(self):
         self.assertEqual(normalize_extra_type("--eia"), "int[]")
@@ -235,42 +201,16 @@ class IntentModsTests(unittest.TestCase):
 
     def test_history_representation_preserves_collection_type_and_null(self):
         entry = {"intent": {"categories": [], "extras": {}}}
-        apply_mods_to_entry(entry, [
+        draft = apply_mods_to_intent(entry["intent"], [
             ("extra_add", "ids", "1,2", "int[]"),
             ("extra_add", "names", "one,two", "string-list"),
             ("extra_add", "optional", "ignored", "null"),
         ])
-        self.assertEqual(entry["intent"]["extras"]["ids"]["type"], "[I")
-        self.assertEqual(entry["intent"]["extras"]["ids"]["noxenType"], "int[]")
-        self.assertEqual(entry["intent"]["extras"]["names"]["type"], "java.util.ArrayList")
-        self.assertEqual(entry["intent"]["extras"]["names"]["noxenType"], "string-list")
-        self.assertIsNone(entry["intent"]["extras"]["optional"]["value"])
-
-    def test_parse_intent_mod_command_reports_usage_errors(self):
-        self.assertEqual(
-            parse_intent_mod_command(["mime"]),
-            (None, "[red]Usage: mime <type> | mime clear[/red]"),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+flag"]),
-            (None, "[red]Usage: +flag <int>[/red]"),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+flag", "not-an-int"]),
-            (None, "[red]Flag must be a 32-bit integer or bit mask[/red]"),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+x"]),
-            (None, "[red]Usage: +x [type] <key> <value>[/red]"),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+x", "int", "key", "not-an-int"]),
-            (None, "[red]Invalid int value: not-an-int[/red]"),
-        )
-        self.assertEqual(
-            parse_intent_mod_command(["+x", "null", "key", "value"]),
-            (None, "[red]Usage: +x null <key>[/red]"),
-        )
+        self.assertEqual(draft["extras"]["ids"]["type"], "[I")
+        self.assertEqual(draft["extras"]["ids"]["noxenType"], "int[]")
+        self.assertEqual(draft["extras"]["names"]["type"], "java.util.ArrayList")
+        self.assertEqual(draft["extras"]["names"]["noxenType"], "string-list")
+        self.assertIsNone(draft["extras"]["optional"]["value"])
 
 
 class ConfirmedModificationTests(unittest.TestCase):

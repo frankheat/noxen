@@ -24,7 +24,7 @@ class ModificationConfirmationTests(unittest.TestCase):
         app = SimpleNamespace(
             db=db, _all_intents=[entry], _history_search_index={},
             _history_lock=threading.RLock(), _pending_intent_saves={}, _recovered_intent_ids={},
-            _staged_mods=[], write_log=messages.append,
+            write_log=messages.append,
             notify=lambda *args, **kwargs: messages.append((args, kwargs)),
             call_from_thread=lambda callback: callback(),
             _clear_intercept_output=lambda _entry: None,

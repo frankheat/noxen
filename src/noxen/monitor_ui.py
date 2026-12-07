@@ -22,7 +22,7 @@ from textual.widgets.option_list import Option
 from noxen.history_columns import normalize_column_widths
 from noxen.logging_ui import log_success
 from noxen.operation_button import OperationButton
-from noxen.modals import ColumnSelectModal, ExtraKeyModal, ModalButton
+from noxen.modals import ColumnSelectModal, ConfirmationDialog, ExtraKeyModal, ModalButton
 from noxen.monitor import (PROFILE_FORMAT_VERSION, caller_settings, default_profiles, enabled_hooks, event_method_label,
                            event_search_text, event_sort_value, load_profiles,
                            missing_default_hooks, new_profile, render_event_detail, signature, validate_hook,
@@ -33,6 +33,8 @@ from noxen.sender_capture import prepare_monitor_request
 from noxen.textual_compat import set_button_label
 from noxen.toggle_row_table import ToggleRowTable
 from noxen.ui_theme import enabled_cell
+from noxen.table_detail_split import TableDetailSplit
+from noxen.wrapping_row import WrappingRow
 
 ALL_HOOKS_ROW = ":all"
 
@@ -253,74 +255,18 @@ class ProfileCallerDialog(MonitorDialog):
             label.display = True
 
 
-class RestoreHooksDialog(ModalScreen):
-    BINDINGS = [("escape", "dismiss", "Cancel")]
-    DEFAULT_CSS = """
-    RestoreHooksDialog { align: center middle; }
-    #monitor_restore_dialog {
-        width: 85%; max-width: 72; height: auto; padding: 1 2;
-        background: $surface; border: solid $foreground-muted;
-    }
-    #monitor_restore_title { text-style: bold; }
-    #monitor_restore_message { height: auto; margin: 1 0; }
-    #monitor_restore_dialog Horizontal { height: 3; align: right middle; }
-    #monitor_restore_dialog Button { width: auto; min-width: 12; margin-left: 1; }
-    """
-
+class RestoreHooksDialog(ConfirmationDialog):
     def __init__(self, name, count):
-        super().__init__()
-        self.name_to_restore = name
-        self.count = count
-
-    def compose(self):
-        hooks = "hook" if self.count == 1 else "hooks"
-        with Vertical(id="monitor_restore_dialog"):
-            yield Label("Restore missing hooks", id="monitor_restore_title")
-            yield Label(f"Add {self.count} missing default {hooks} to {self.name_to_restore}?",
-                        id="monitor_restore_message", markup=False)
-            with Horizontal():
-                yield Button("Cancel", id="monitor_restore_cancel")
-                yield Button("Restore", id="monitor_restore_confirm")
-
-    def on_mount(self):
-        self.query_one("#monitor_restore_cancel", Button).focus()
-
-    def on_button_pressed(self, event):
-        event.stop()
-        self.dismiss(event.button.id == "monitor_restore_confirm")
+        hooks = "hook" if count == 1 else "hooks"
+        super().__init__(
+            f"Add {count} missing default {hooks} to {name}?",
+            "Restore", prefix="monitor_restore", title="Restore missing hooks",
+        )
 
 
-class RecordingDialog(ModalScreen):
-    BINDINGS = [("escape", "dismiss", "Cancel")]
-    DEFAULT_CSS = """
-    RecordingDialog { align: center middle; }
-    #recording_dialog { width: 85%; max-width: 72; height: auto; padding: 1 2;
-        background: $surface; border: solid $foreground-muted; }
-    #recording_message {
-        width: 100%; height: auto; margin: 1 0;
-        text-wrap: wrap; text-overflow: fold;
-    }
-    #recording_dialog Horizontal { height: 3; align: right middle; }
-    #recording_dialog Button { width: auto; min-width: 10; margin-left: 1; }
-    """
-
+class RecordingDialog(ConfirmationDialog):
     def __init__(self, message, confirm, cancel="Cancel"):
-        super().__init__()
-        self.message, self.confirm, self.cancel = message, confirm, cancel
-
-    def compose(self):
-        with Vertical(id="recording_dialog"):
-            yield Label(self.message, id="recording_message", markup=False)
-            with Horizontal():
-                yield Button(self.cancel, id="recording_cancel")
-                yield Button(self.confirm, id="recording_confirm")
-
-    def on_mount(self):
-        self.query_one("#recording_cancel", Button).focus()
-
-    def on_button_pressed(self, event):
-        event.stop()
-        self.dismiss(event.button.id == "recording_confirm")
+        super().__init__(message, confirm, cancel, prefix="recording")
 
 
 @dataclass
@@ -369,29 +315,6 @@ class MonitorActionsMenu(ModalScreen):
             self.dismiss()
 
 
-class MonitorEventSplit(Vertical):
-    def on_resize(self):
-        self.adjust_detail()
-
-    def adjust_detail(self, delta=0):
-        detail = self.query_one("#monitor_detail", VerticalScroll)
-        height = detail.styles.height
-        fixed_height = height is not None and height.is_cells
-        if not self.size.height or (not delta and not fixed_height):
-            return
-        table = self.query_one("#monitor_events", DataTable)
-        # Keep at least three content rows in each pane when space permits.
-        minimum = 3 + detail.styles.gutter.height
-        separator_height = self.query_one(Rule).outer_size.height
-        panel_margins = table.styles.margin.height + detail.styles.margin.height
-        maximum = self.size.height - separator_height - panel_margins - table.styles.gutter.height - 3
-        if maximum < minimum:
-            detail.styles.height = None
-            return
-        current = int(height.value) if fixed_height else detail.region.height
-        detail.styles.height = max(minimum, min(current + delta, maximum))
-
-
 class MonitorPane(Vertical):
     HOOK_STATE_WIDTH = 13
     PROFILE_LIST_WIDTH = 30
@@ -408,15 +331,15 @@ class MonitorPane(Vertical):
     DEFAULT_CSS = """
     MonitorPane { height: 1fr; }
     #monitor_views, #monitor_views > ContentSwitcher, #monitor_events_view { height: 1fr; }
-    MonitorPane .monitor_controls { height: 3; padding: 0 1; align: left middle; }
+    #monitor_events_view { overflow-y: auto; }
+    MonitorPane .monitor_controls { height: auto; padding: 0 1; align: left middle; }
     MonitorPane .monitor_controls Button { width: auto; min-width: 10; margin-left: 1; }
-    #monitor_search { width: 1fr; height: 3; }
+    #monitor_search { width: 1fr; min-width: 24; height: 3; }
     MonitorPane .monitor_table, MonitorPane .monitor_detail {
         height: 1fr; margin: 1 1;
     }
-    MonitorEventSplit { height: 1fr; }
     MonitorPane .monitor_empty {
-        height: 1fr; padding: 1 2; color: $foreground-muted;
+        width: 1fr; height: 1fr; padding: 1 2; color: $foreground-muted;
     }
     MonitorPane .monitor_detail { background: $surface; }
     #monitor_profile_body { height: 1fr; padding: 0 1; }
@@ -428,11 +351,9 @@ class MonitorPane(Vertical):
         width: 1fr; margin: 1 1; scrollbar-gutter: stable;
     }
     #monitor_hook_actions { height: auto; }
-    #monitor_hook_actions.stacked { layout: vertical; }
-    #monitor_hook_actions > Horizontal { width: auto; height: 3; }
     #monitor_hook_actions Button { min-width: 0; padding: 0; }
     #monitor_profile_actions { width: 5; min-width: 5; padding: 0; }
-    #monitor_status { height: auto; margin: 0 1; color: $foreground-muted; }
+    #monitor_status { width: 1fr; height: auto; margin: 0 1; color: $foreground-muted; }
     """
 
     def __init__(self, **kwargs):
@@ -487,14 +408,14 @@ class MonitorPane(Vertical):
     def compose(self):
         with TabbedContent(id="monitor_views", initial="monitor_events_view", classes="subtabs"):
             with TabPane("Events", id="monitor_events_view"):
-                with Horizontal(classes="monitor_controls"):
+                with WrappingRow(classes="monitor_controls"):
                     yield Input(placeholder="Search Monitor events", id="monitor_search", classes="field")
                     yield ModalButton("To Sender", id="monitor_to_sender", disabled=True)
                     yield ModalButton("⊟", id="monitor_columns")
                 yield Label("", id="monitor_status", markup=False)
                 yield Rule(classes="section_separator")
                 yield Label("", id="monitor_events_empty", classes="monitor_empty")
-                with MonitorEventSplit():
+                with TableDetailSplit():
                     yield DataTable(id="monitor_events", cursor_type="row", classes="monitor_table")
                     yield Rule(classes="section_separator")
                     with VerticalScroll(id="monitor_detail", classes="monitor_detail"):
@@ -504,7 +425,7 @@ class MonitorPane(Vertical):
                 with Horizontal(id="monitor_profile_body"):
                     with Vertical(id="monitor_profile_panel", classes="monitor_profile_panel"):
                         yield Label("Profiles", classes="monitor_profile_title")
-                        with Horizontal(id="monitor_profile_actions_group", classes="monitor_controls"):
+                        with WrappingRow(id="monitor_profile_actions_group", classes="monitor_controls"):
                             yield ModalButton("+ New profile", id="monitor_new")
                             yield ModalButton("⋯", id="monitor_profile_actions", tooltip="Profile actions")
                         yield Rule(classes="section_separator")
@@ -514,13 +435,11 @@ class MonitorPane(Vertical):
                     yield Rule("vertical", id="monitor_profile_separator", classes="section_separator")
                     with Vertical(id="monitor_hook_panel", classes="monitor_profile_panel"):
                         yield Label("Hooks", classes="monitor_profile_title")
-                        with Horizontal(id="monitor_hook_actions", classes="monitor_controls"):
-                            with Horizontal():
-                                yield ModalButton("+ Add", id="monitor_add")
-                                yield ModalButton("Edit", id="monitor_edit")
-                                yield OperationButton("Remove", id="monitor_remove")
-                            with Horizontal(id="monitor_hook_restore_group"):
-                                yield ModalButton("Restore missing hooks", id="monitor_restore")
+                        with WrappingRow(id="monitor_hook_actions", classes="monitor_controls"):
+                            yield ModalButton("+ Add", id="monitor_add")
+                            yield ModalButton("Edit", id="monitor_edit")
+                            yield OperationButton("Remove", id="monitor_remove")
+                            yield ModalButton("Restore missing hooks", id="monitor_restore")
                         yield Rule(classes="section_separator")
                         yield Label("", id="monitor_hooks_empty", classes="monitor_empty")
                         yield ToggleRowTable(id="monitor_hooks", cursor_type="row", classes="monitor_table")
@@ -539,7 +458,7 @@ class MonitorPane(Vertical):
         if warning:
             self.app.notify(warning, severity="warning")
         profiles = self.query_one("#monitor_profiles", DataTable)
-        self.query_one("#monitor_profile_panel").styles.width = self.PROFILE_LIST_WIDTH
+        self.query_one("#monitor_profile_panel").styles.width = self.profile_panel_width
         profiles.add_column("On", width=2, key="on")
         profiles.add_column("Profile", width=20)
         self.refresh_profiles()
@@ -549,11 +468,16 @@ class MonitorPane(Vertical):
 
     def on_resize(self):
         if self.is_mounted and self.size.width != self._hooks_layout_width:
+            self.query_one("#monitor_profile_panel").styles.width = self.profile_panel_width
             self.refresh_hooks()
+
+    @property
+    def profile_panel_width(self):
+        return min(self.PROFILE_LIST_WIDTH, max(18, (self.size.width - 7) // 2))
 
     def adjust_event_detail(self, delta):
         if self.display_events:
-            self.query_one(MonitorEventSplit).adjust_detail(delta)
+            self.query_one(TableDetailSplit).adjust_detail(delta)
 
     def profile(self):
         return next((p for p in self.profiles if p["id"] == self.selected_profile), None)
@@ -661,7 +585,7 @@ class MonitorPane(Vertical):
         body = self.query_one("#monitor_profile_body")
         table = self.query_one("#monitor_hooks", DataTable)
         # The vertical rule between the panels occupies one column.
-        return (self.size.width - body.styles.gutter.width - self.PROFILE_LIST_WIDTH
+        return (self.size.width - body.styles.gutter.width - self.profile_panel_width
                 - 1 - table.styles.margin.width)
 
     def hook_status(self, profile, row):
@@ -699,16 +623,15 @@ class MonitorPane(Vertical):
             button.set_state(pending=connecting, disabled=not (p and p["hooks"]))
         restore = self.query_one("#monitor_restore", Button)
         missing = len(missing_default_hooks(p))
-        restore.display = self.query_one("#monitor_hook_restore_group").display = bool(missing)
+        restore.display = bool(missing)
         restore.set_state(pending=connecting, disabled=False)
-        toolbar = self.query_one("#monitor_hook_actions")
         if missing:
-            set_button_label(restore, f"Restore missing hooks ({missing})")
-        required = toolbar.styles.gutter.width + sum(
-            button.get_content_width(self.size, self.app.size) + button.styles.gutter.width + button.styles.margin.width
-            for button in toolbar.query(Button) if button.display
-        )
-        toolbar.set_class(bool(missing) and required > self.hook_panel_content_width(), "stacked")
+            label = f"Restore missing hooks ({missing})"
+            restore.tooltip = label
+            button_width = cell_len(label) + 2 + restore.styles.gutter.width + restore.styles.margin.width
+            if button_width > self.hook_panel_content_width():
+                label = f"Restore hooks ({missing})"
+            set_button_label(restore, label)
 
     def missing_profiles(self):
         existing = {profile["id"] for profile in self.profiles}
@@ -1263,7 +1186,7 @@ class MonitorPane(Vertical):
             positions = {id(table.get_cell(key, first_column)): i for i, key in enumerate(visible)}
             table.sort(first_column, key=lambda cell: positions[id(cell)])
         has_events = bool(visible)
-        split = self.query_one(MonitorEventSplit)
+        split = self.query_one(TableDetailSplit)
         if split.display != has_events:
             split.display = has_events
             self.app.refresh_bindings()

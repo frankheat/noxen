@@ -11,6 +11,7 @@ from datetime import datetime
 from itertools import count, islice
 from importlib.metadata import version as pkg_version, PackageNotFoundError
 from pathlib import Path
+from typing import Literal
 
 from textual import events
 from textual import work, on
@@ -26,11 +27,6 @@ from noxen.shortcut_ui import ShortcutKeyModal, ShortcutsModal
 
 from rich.text import Text
 
-from noxen.commands import (
-    parse_command,
-    parse_intent_command,
-    parse_intercept_command,
-)
 from noxen.app_info import (
     COMPONENT_COLUMNS,
     PERMISSION_COLUMNS,
@@ -66,14 +62,15 @@ from noxen.sender_capture import (capture_as_request, capture_operation, prepare
 from noxen.sender_json import format_request, parse as parse_json
 from noxen.sender_json_editor import JsonDetailLog, JsonRequestEditor, json_text
 from noxen.shortcut_footer import ShortcutFooter
-from noxen.intercept_json import apply_mod_to_json, editable_intent, json_to_mods
+from noxen.table_detail_split import TableDetailSplit
+from noxen.wrapping_row import WrappingRow
+from noxen.intercept_json import editable_intent, json_to_mods
 from noxen.intent_mods import (
     NESTED_INTENT_FIELDS,
     confirmed_modification,
     nested_intent_fields,
     nested_intents,
     nested_mod_path,
-    parse_intent_mod_command,
 )
 from noxen.logging_ui import is_debug_log, log_debug, log_error, log_info, log_success, log_warning
 from noxen.modals import (
@@ -111,8 +108,6 @@ HISTORY_REFRESH_INTERVAL = 0.1
 
 LOGGER = logging.getLogger(__name__)
 
-MIN_PANEL_HEIGHT = 3
-MIN_HISTORY_DETAIL_HEIGHT = 3
 INTERCEPT_ACTION_BUTTON_CLASSES = (
     "intercept-on",
     "intercept-off",
@@ -139,17 +134,6 @@ def app_markup_renderable(app, markup: str):
     if current_theme is None:
         return markup
     return markup_renderable(markup, dark=current_theme.dark)
-
-
-def clamp_height(value: int, minimum: int, maximum: int | None = None) -> int:
-    value = max(minimum, value)
-    if maximum is not None:
-        value = min(maximum, value)
-    return value
-
-
-def max_primary_panel_height(primary_height: int, secondary_height: int, secondary_minimum: int) -> int:
-    return clamp_height(primary_height + secondary_height - secondary_minimum, MIN_PANEL_HEIGHT)
 
 
 class HomeLayout(VerticalScroll):
@@ -332,11 +316,9 @@ class NoxenApp(App):
         self._edit_forward_pending = False
         self._edit_shown: dict = {}     # The Intent JSON the editor opened with.
         self._edit_notes: list = []     # What that JSON leaves out because it was not captured in full.
-        self._staged_mods: list = []
         self._active_tab = "tab_intercept"
         self._startup_messages = []
         self._history_search_text = ""
-        self._history_table_height: int | None = None
         self._home_devices = []
         self._connect_scan_generation = 0
         self._target_scan_generation = 0
@@ -544,15 +526,6 @@ class NoxenApp(App):
         else:
             shown, notes = editable_intent(self._current_intercepted_entry)
             operation = capture_operation(self._current_intercepted_entry)
-        draft = shown
-        try:
-            # Commands staged before opening the editor are part of what it shows.
-            for mod in self._staged_mods:
-                draft = apply_mod_to_json(draft, mod, self._current_intercepted_entry.get("intent"), operation=operation)
-        except ValueError as error:
-            self.write_cmd(f"[red]Cannot open the editor: {error}. Forward, drop or remove the staged change first.[/red]")
-            return
-        self._staged_mods.clear()
         self._edit_shown = shown
         editor = self.query_one("#edit_form", JsonRequestEditor)
         editor.area.root = "provider" if record else "intent"
@@ -560,7 +533,7 @@ class NoxenApp(App):
             editor.area.root = "providerResponse" if "editableResult" in record else "cursor"
         editor.area.operation = operation
         editor.area.read_only = False
-        editor.area.load(format_request(draft))
+        editor.area.load(format_request(shown))
         self._edit_notes = notes
         self._show_edit_state()
 
@@ -602,7 +575,6 @@ class NoxenApp(App):
         edit_form.disabled = False
         self._edit_mode = False
         self._edit_forward_pending = False
-        self._staged_mods.clear()
         self._edit_shown = {}
         self._edit_notes = []
         forward_button = self.query_one("#btn_forward", Button)
@@ -659,27 +631,6 @@ class NoxenApp(App):
             node = dict(nested_intents(info)).get(nested_mod_path(key, encoded_path))
             if nested_field not in nested_intent_fields(node):
                 return f"Path must contain a captured Intent with a readable {nested_field}"
-        return None
-
-    def _apply_command_mod_to_editor(self, mod: tuple) -> str | None:
-        if not self._edit_mode:
-            return "The Intent editor is no longer active"
-        if self._edit_forward_pending:
-            return "Apply & Forward is already in progress"
-        if error := self._mod_safety_error(mod):
-            return error
-        area = self.query_one("#edit_form", JsonRequestEditor).area
-        try:
-            doc = parse_json(area.text, area.folds)
-        except ValueError as error:
-            return f"Fix the JSON before applying a command: {error}"
-        try:
-            doc = apply_mod_to_json(doc, mod, (self._current_intercepted_entry or {}).get("intent"),
-                                    operation=area.operation)
-        except ValueError as error:
-            return str(error)
-        area.load(format_request(doc))
-        self._show_edit_state()
         return None
 
     def _collect_edit_mods(self) -> list:
@@ -742,16 +693,6 @@ class NoxenApp(App):
                 self._restore_editor_after_forward_failure,
                 f"Modify and forward failed: {e}",
             )
-
-    def _stage_current_mod(self, mod_type: str, key: str, val: str, extra_type: str = "") -> None:
-        if self._current_intercepted_entry is None or self._current_intercept_id is None:
-            self.write_cmd("[red]No intent blocked to modify[/red]")
-            return
-        mod = (mod_type, key, val, extra_type)
-        if error := self._mod_safety_error(mod):
-            self.write_cmd(f"[red]{error}[/red]")
-            return
-        self._staged_mods.append(mod)
 
     def _finalize_forward(self, intent_id: int | None, resolved_entry: dict | None, mods: list, result=None, *, clear=True) -> None:
         error = None
@@ -853,14 +794,14 @@ class NoxenApp(App):
                 pass
             return
         elif event.button.id == "intercept_toggle":
-            self.process_command_worker("/intercept off" if self._intercept_mode else "/intercept on")
+            self._intercept_action_worker("off" if self._intercept_mode else "on")
         elif event.button.id == "btn_forward":
             if self._edit_mode:
                 self._forward_from_edit_mode()
                 return
-            self.process_command_worker("forward")
+            self._intercept_action_worker("forward")
         elif event.button.id == "btn_drop":
-            self.process_command_worker("drop")
+            self._intercept_action_worker("drop")
         elif event.button.id == "btn_edit":
             self._enter_edit_mode()
             return
@@ -1059,7 +1000,7 @@ class NoxenApp(App):
                             yield OperationButton("Connect", id="home_btn", classes="confirm")
                             yield OperationButton("Disconnect", id="home_disconnect", classes="danger", disabled=True)
             with TabPane(" Intercept ", id="tab_intercept"):
-                yield Horizontal(
+                yield WrappingRow(
                     Button(
                         "Intercept on" if self._intercept_mode else "Intercept off",
                         id="intercept_toggle",
@@ -1071,8 +1012,11 @@ class NoxenApp(App):
                     OperationButton("Cancel edit", id="btn_cancel_edit"),
                     OperationButton("Read Cursor", id="btn_read_cursor", disabled=True),
                     Label("", id="intercept_header_spacer"),
-                    ModalButton("Filters", id="btn_intercept_filters"),
-                    ModalButton("Stack", id="btn_intercept_stack"),
+                    Horizontal(
+                        ModalButton("Filters", id="btn_intercept_filters"),
+                        ModalButton("Stack", id="btn_intercept_stack"),
+                        id="intercept_view_actions",
+                    ),
                     id="intercept_header",
                 )
                 yield Rule(classes="section_separator")
@@ -1080,7 +1024,7 @@ class NoxenApp(App):
                 yield JsonRequestEditor(id="edit_form", root="intent", escape_leaves=False)
                 yield Rule(classes="section_separator")
             with TabPane(" History ", id="tab_history"):
-                with Horizontal(id="history_header"):
+                with WrappingRow(id="history_header"):
                     yield ModalButton("Filters", id="btn_history_filters")
                     yield ModalButton("Stack", id="btn_history_stack")
                     yield Label("", id="filter_bar_spacer")
@@ -1088,9 +1032,10 @@ class NoxenApp(App):
                     yield ModalButton("To Sender", id="btn_history_sender")
                     yield ModalButton("⊟", id="btn_columns")
                 yield Rule(classes="section_separator")
-                yield HistoryTable(id="history_table")
-                yield Rule(classes="section_separator")
-                yield JsonDetailLog(id="history_detail", markup=True, highlight=False, auto_scroll=False)
+                with TableDetailSplit(id="history_split", resize_table=True):
+                    yield HistoryTable(id="history_table")
+                    yield Rule(classes="section_separator")
+                    yield JsonDetailLog(id="history_detail", markup=True, highlight=False, auto_scroll=False)
                 yield Rule(classes="section_separator")
             with TabPane(" Sender ", id="tab_sender"):
                 yield SenderPane(id="sender_pane")
@@ -1103,7 +1048,7 @@ class NoxenApp(App):
                         yield RichLog(id="info_overview_log", markup=True, highlight=False, auto_scroll=False)
                         yield Rule(classes="section_separator")
                     with TabPane("Permissions", id="info_view_permissions"):
-                        with Horizontal(classes="info_controls"):
+                        with WrappingRow(classes="info_controls"):
                             yield Input(id="info_perm_search", placeholder="Search permissions", select_on_focus=False, classes="field")
                             yield Select(
                                 [("All sources", "all"), ("requested", "requested"), ("defined", "defined")],
@@ -1113,8 +1058,8 @@ class NoxenApp(App):
                         yield DataTable(id="info_perm_table", cursor_type="row")
                         yield Rule(classes="section_separator")
                     with TabPane("Components", id="info_view_components"):
-                        with Horizontal(classes="info_controls"):
-                            yield Input(id="info_comp_search", placeholder="Search components", select_on_focus=False, classes="field")
+                        with WrappingRow(classes="info_controls"):
+                            yield Input(id="info_comp_search", placeholder="Search", select_on_focus=False, classes="field")
                             yield Select(
                                 [("All types", "all"), ("activity", "activity"), ("service", "service"),
                                  ("receiver", "receiver"), ("provider", "provider")],
@@ -1125,15 +1070,16 @@ class NoxenApp(App):
                                 yield Label("Exposed only", classes="switch-control-label")
                             yield ModalButton("To Sender", id="info_to_sender", disabled=True)
                         yield Rule(classes="section_separator")
-                        yield DataTable(id="info_comp_table", cursor_type="row")
-                        yield Rule(classes="section_separator")
-                        yield RichLog(id="info_comp_detail", markup=True, highlight=False, auto_scroll=False)
+                        with TableDetailSplit(id="info_comp_split", preferred_height=12):
+                            yield DataTable(id="info_comp_table", cursor_type="row")
+                            yield Rule(classes="section_separator")
+                            yield RichLog(id="info_comp_detail", markup=True, highlight=False, auto_scroll=False)
                         yield Rule(classes="section_separator")
                 yield Label("Connect to a target to inspect it.", id="info_empty")
             with TabPane(" MCP ", id="tab_mcp"):
                 yield MCPPane()
             with TabPane(" Log ", id="tab_log"):
-                with Horizontal(id="log_header"):
+                with WrappingRow(id="log_header"):
                     with Horizontal(id="log_verbose_group", classes="switch-control"):
                         yield Switch(value=self._log_verbose, id="log_verbose")
                         yield Label("Verbose logs", id="log_verbose_label", classes="switch-control-label")
@@ -2377,14 +2323,12 @@ class NoxenApp(App):
             self._current_intercept_id = None
             self._current_decision_id = decision_id
             self._current_intercepted_entry = None
-            self._staged_mods.clear()
             self._write_rich("intercept_output", _text)
             return
 
         self._current_intercept_id = entry.get("id")
         self._current_decision_id = decision_id
         self._current_intercepted_entry = entry
-        self._staged_mods.clear()
         self._refresh_intercept_display()
         try:
             self.query_one("#btn_edit", Button).disabled = not self._intent_blocked or self._current_intent_is_null()
@@ -2458,8 +2402,6 @@ class NoxenApp(App):
         pane_id = event.pane.id
         if event.tabbed_content.id == "info_views":
             self.refresh_bindings()
-            if pane_id == "info_view_components" and self._app_info:
-                self.call_after_refresh(self._clamp_info_component_detail_to_available_space)
             return
         self._active_tab = pane_id
         self.refresh_bindings()
@@ -2474,8 +2416,6 @@ class NoxenApp(App):
             self._focus_history_main_panel()
         elif pane_id == "tab_sender":
             self.query_one(SenderPane).focus_default()
-        elif pane_id == "tab_info" and self.check_action("resize_panel_up", ()):
-            self.call_after_refresh(self._clamp_info_component_detail_to_available_space)
         elif pane_id == "tab_log":
             try:
                 self.query_one("#log_output", RichLog).focus()
@@ -2671,7 +2611,9 @@ class NoxenApp(App):
             return self._active_tab == "tab_history" and not self.screen.is_modal
         if action == "clear_log":
             return self._active_tab in ("tab_log", "tab_history") or self._monitor_events_active()
-        if action in ("sender_divider", "duplicate_sender_request"):
+        if action == "sender_divider":
+            return self._active_tab == "tab_sender" and self.query_one(SenderPane).can_adjust_detail
+        if action == "duplicate_sender_request":
             return self._active_tab == "tab_sender" and not self.screen.is_modal
         if action in ("resize_panel_up", "resize_panel_down"):
             if self._active_tab == "tab_sender":
@@ -2686,75 +2628,8 @@ class NoxenApp(App):
             return self._active_tab == "tab_history"
         return True
 
-    def on_resize(self, _event: events.Resize) -> None:
-        if self._active_tab == "tab_history":
-            self.call_after_refresh(self._clamp_history_table_to_available_space)
-        if self._active_tab == "tab_info" and self.check_action("resize_panel_up", ()):
-            self.call_after_refresh(self._clamp_info_component_detail_to_available_space)
-
-    def _widget_height(self, selector: str) -> int | None:
-        try:
-            height = self.query_one(selector).size.height
-        except Exception:
-            LOGGER.debug("Unable to read height for %s", selector, exc_info=True)
-            return None
-        return height if height > 0 else None
-
-    def _set_widget_height(self, selector: str, height: int) -> bool:
-        try:
-            self.query_one(selector).styles.height = height
-        except Exception:
-            LOGGER.warning("Unable to set height for %s to %s", selector, height, exc_info=True)
-            return False
-        return True
-
-    def _init_panel_heights(self) -> bool:
-        height = self._widget_height("#history_table")
-        if height is None:
-            return False
-        return self._set_history_table_height(height)
-
-    def _max_history_table_height(self) -> int | None:
-        table_height = self._widget_height("#history_table")
-        detail_height = self._widget_height("#history_detail")
-        if table_height is None or detail_height is None:
-            return None
-        return max_primary_panel_height(table_height, detail_height, MIN_HISTORY_DETAIL_HEIGHT)
-
-    def _set_history_table_height(self, height: int) -> bool:
-        max_height = self._max_history_table_height()
-        height = clamp_height(height, MIN_PANEL_HEIGHT, max_height)
-        if not self._set_widget_height("#history_table", height):
-            return False
-        self._history_table_height = height
-        return True
-
     def _adjust_history_split(self, delta: int):
-        if self._history_table_height is None and not self._init_panel_heights():
-            return
-        self._set_history_table_height(self._history_table_height + delta)
-
-    def _clamp_history_table_to_available_space(self) -> None:
-        if self._history_table_height is not None:
-            self._set_history_table_height(self._history_table_height)
-
-    def _adjust_info_component_detail(self, delta: int) -> None:
-        detail = self.query_one("#info_comp_detail", RichLog)
-        table = self.query_one("#info_comp_table", DataTable)
-        # Region includes the widget's padding; size is the content area.
-        # The table's content height must remain large enough to be usable.
-        detail_height = detail.region.height
-        table_height = table.size.height
-        if detail_height <= 0 or table_height <= 0:
-            return
-        minimum = MIN_PANEL_HEIGHT + (detail_height - detail.size.height)
-        maximum = detail_height + table_height - MIN_PANEL_HEIGHT
-        self._set_widget_height(
-            "#info_comp_detail", clamp_height(detail_height + delta, minimum, maximum)
-        )
-
-    def _clamp_info_component_detail_to_available_space(self) -> None:
-        self._adjust_info_component_detail(0)
+        self.query_one("#history_split", TableDetailSplit).adjust_detail(-delta)
 
     def _info_components_active(self):
         return (
@@ -2857,7 +2732,7 @@ class NoxenApp(App):
         if self._active_tab == "tab_history":
             self._adjust_history_split(-1)
         elif self._active_tab == "tab_info" and self.check_action("resize_panel_up", ()):
-            self._adjust_info_component_detail(1)
+            self.query_one("#info_comp_split", TableDetailSplit).adjust_detail(1)
         elif self._monitor_events_active():
             self.query_one(MonitorPane).adjust_event_detail(1)
 
@@ -2865,7 +2740,7 @@ class NoxenApp(App):
         if self._active_tab == "tab_history":
             self._adjust_history_split(1)
         elif self._active_tab == "tab_info" and self.check_action("resize_panel_down", ()):
-            self._adjust_info_component_detail(-1)
+            self.query_one("#info_comp_split", TableDetailSplit).adjust_detail(-1)
         elif self._monitor_events_active():
             self.query_one(MonitorPane).adjust_event_detail(-1)
 
@@ -2873,10 +2748,10 @@ class NoxenApp(App):
         self._forward_from_edit_mode()
 
     def action_forward_current(self):
-        self.process_command_worker("forward")
+        self._intercept_action_worker("forward")
 
     def action_drop_current(self):
-        self.process_command_worker("drop")
+        self._intercept_action_worker("drop")
 
     def action_cancel_edit(self):
         self._exit_edit_mode()
@@ -2924,50 +2799,35 @@ class NoxenApp(App):
         event.stop()
         self._save_settings_depth()
 
-    def _handle_intercept_command(self, parts, write_fn):
-        parsed = parse_intercept_command(parts)
-        if parsed is None:
-            write_fn("[red]Usage: /intercept on | /intercept off | /intercept status[/red]")
-            return
-
-        if parsed.action == "status":
-            state = "ON" if self._intercept_mode else "OFF"
-            color = "green" if self._intercept_mode else "yellow"
-            write_fn(f"[{color}]Intercept {state}[/{color}]")
-            return
-
-        if not self.frida_session or not self.frida_session.is_ready():
-            write_fn("[red]Session not ready[/red]")
-            return
-
-        if parsed.action == "on":
+    def _set_interception(self, enabled: bool) -> None:
+        if enabled:
             self.frida_session.intercept_on()
             self.update_intercept_button(True)
-            write_fn("[#26a368]Intercept ON[/#26a368]")
-        else:
-            if (self._current_intercepted_entry or {}).get("provider"):
-                self.frida_session.intercept_off()
-                self.update_intercept_button(False)
-                write_fn("[yellow]Intercept OFF[/yellow]")
+            self.write_cmd("[#26a368]Intercept ON[/#26a368]")
+            return
+        if (self._current_intercepted_entry or {}).get("provider"):
+            self.frida_session.intercept_off()
+            self.update_intercept_button(False)
+            self.write_cmd("[yellow]Intercept OFF[/yellow]")
+            return
+
+        intent_id = self._current_intercept_id
+        resolved = self._current_intercepted_entry
+        mods = []
+        if self._edit_mode:
+            try:
+                mods = self.call_from_thread(self._collect_edit_mods)
+            except ValueError as error:
+                self.call_from_thread(self._show_edit_error, error)
+                self.write_cmd(f"[red]{error}[/red]")
                 return
-            intent_id = self._current_intercept_id
-            resolved = self._current_intercepted_entry
-            if self._edit_mode:
-                try:
-                    mods = self.call_from_thread(self._collect_edit_mods)
-                except ValueError as error:
-                    self.call_from_thread(self._show_edit_error, error)
-                    write_fn(f"[red]{error}[/red]")
-                    return
-            else:
-                mods = list(self._staged_mods)
-            result = self._resolve_interception(
-                self.frida_session, "off", self._current_decision_id, intent_id, resolved, mods
-            )
-            if not result:
-                write_fn("[red]Could not disable interception for the active intent[/red]")
-                return
-            write_fn("[yellow]Intercept OFF[/yellow]")
+        result = self._resolve_interception(
+            self.frida_session, "off", self._current_decision_id, intent_id, resolved, mods
+        )
+        if not result:
+            self.write_cmd("[red]Could not disable interception for the active intent[/red]")
+            return
+        self.write_cmd("[yellow]Intercept OFF[/yellow]")
 
     def _refresh_history_detail(self, *, keep_position=False):
         entry = self._history_selected_entry
@@ -3010,76 +2870,34 @@ class NoxenApp(App):
             pass
 
     @work(thread=True)
-    def process_command_worker(self, cmd):
-        parsed = parse_command(cmd)
-        if parsed is None:
-            return
-        parts = parsed.parts
-        cmd_base = parsed.base
-
+    def _intercept_action_worker(self, action: Literal["on", "off", "forward", "drop"]) -> None:
         try:
-            if cmd_base.startswith("/"):
-                if cmd_base == "/intercept":
-                    self._handle_intercept_command(parts, self.write_cmd)
-                return
-
-            if parse_intent_command(cmd) is None:
-                self.write_cmd(f"[red]Unknown command '{cmd}' — app commands must start with '/' (Try '/help')[/red]")
-                return
-
             if not self.frida_session or not self.frida_session.is_ready():
                 self.write_cmd("[red]Session not ready[/red]")
                 return
 
-            if (self._current_intercepted_entry or {}).get("provider"):
-                if cmd_base in ("forward", "f", "drop", "d"):
-                    self.call_from_thread(self._resolve_provider_ui,
-                                          "forward" if cmd_base in ("forward", "f") else "drop",
-                                          self._edit_mode and cmd_base in ("forward", "f"))
-                else:
-                    self.write_cmd("[red]Use the editor to modify provider arguments or a Cursor response[/red]")
+            if action in ("on", "off"):
+                self._set_interception(action == "on")
                 return
 
-            if cmd_base in ["forward", "f"]:
-                if self._edit_mode:
-                    self.call_from_thread(self._forward_from_edit_mode)
-                    return
-                intent_id = self._current_intercept_id
-                resolved = self._current_intercepted_entry
-                mods = list(self._staged_mods)
-                result = self._resolve_interception(
-                    self.frida_session, "forward", self._current_decision_id, intent_id, resolved, mods
+            if (self._current_intercepted_entry or {}).get("provider"):
+                self.call_from_thread(
+                    self._resolve_provider_ui, action, self._edit_mode and action == "forward",
                 )
-                if not result:
-                    self.write_cmd("[red]No matching intent blocked to forward[/red]")
-                    return
-            elif cmd_base in ["drop", "d"]:
-                intent_id = self._current_intercept_id
-                resolved = self._current_intercepted_entry
-                if not self._resolve_interception(
-                    self.frida_session, "drop", self._current_decision_id, intent_id, resolved, []
-                ):
-                    self.write_cmd("[red]No matching intent blocked to drop[/red]")
-                    return
+                return
 
-            else:
-                mod, error = parse_intent_mod_command(parts)
-                if error:
-                    self.write_cmd(error)
-                elif mod:
-                    if self._edit_mode:
-                        error = self.call_from_thread(
-                            self._apply_command_mod_to_editor, mod
-                        )
-                        if error:
-                            self.write_cmd(f"[red]{error}[/red]")
-                    else:
-                        self._stage_current_mod(*mod)
-                else:
-                    self.write_cmd(f"[red]Unknown command '{cmd}' — try /help[/red]")
+            if action == "forward" and self._edit_mode:
+                self.call_from_thread(self._forward_from_edit_mode)
+                return
 
-        except Exception as e:
-            self.write_cmd(f"[bold red]Error: {e}[/bold red]")
+            intent_id = self._current_intercept_id
+            resolved = self._current_intercepted_entry
+            if not self._resolve_interception(
+                self.frida_session, action, self._current_decision_id, intent_id, resolved, []
+            ):
+                self.write_cmd(f"[red]No matching intent blocked to {action}[/red]")
+        except Exception as error:
+            self.write_cmd(f"[bold red]Error: {error}[/bold red]")
 
     def _update_outcome(self, intent_id: int | None, outcome: str) -> None:
         with self._history_lock:
@@ -3100,7 +2918,6 @@ class NoxenApp(App):
         self._current_intercepted_entry = None
         self._current_intercept_id = None
         self._current_decision_id = None
-        self._staged_mods.clear()
         try:
             self.query_one("#intercept_output", RichLog).clear()
         except Exception:

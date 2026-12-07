@@ -108,6 +108,22 @@ class InfoTabTests(IsolatedAppTestCase):
                     self.assertEqual(detail.size.height, initial_detail)
                     self.assertEqual(table.size.height, initial_table)
 
+                    selected = app._info_selected_component
+                    for width, height in ((80, 24), (60, 24), (60, 18)):
+                        await pilot.resize_terminal(width, height)
+                        await pilot.pause()
+                        self.assertGreaterEqual(table.scrollable_content_region.height, 3)
+                        self.assertGreaterEqual(detail.scrollable_content_region.height, 3)
+                        self.assertEqual(app._info_selected_component, selected)
+                    view = app.query_one("#info_view_components")
+                    self.assertGreater(view.max_scroll_y, 0)
+                    view.scroll_end(animate=False, immediate=True)
+                    await pilot.pause()
+                    self.assertIn(detail.region, app.screen.find_widget(detail).clip)
+                    await pilot.resize_terminal(120, 40)
+                    await pilot.pause()
+                    self.assertEqual(detail.size.height, initial_detail)
+
                     app.query_one("#info_views", TabbedContent).active = "info_view_permissions"
                     await pilot.pause()
                     self.assertFalse(app.check_action("resize_panel_up", ()))

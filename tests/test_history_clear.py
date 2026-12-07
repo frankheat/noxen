@@ -72,7 +72,6 @@ class HistoryClearTests(SettingsIsolationMixin, unittest.TestCase):
         row_id = self.capture("BLOCKED")
         self.app._on_intercept_display("", row_id, "blocked-decision")
         current = self.app._current_intercepted_entry
-        self.app._staged_mods = [("action", "", "EDITED", "")]
         self.app._intent_blocked = True
         scheduled = self.app._do_history_refresh
         self.app.action_clear_history()
@@ -86,7 +85,6 @@ class HistoryClearTests(SettingsIsolationMixin, unittest.TestCase):
         self.assertIs(self.app._current_intercepted_entry, current)
         self.assertEqual(self.app._current_decision_id, "blocked-decision")
         self.assertTrue(self.app._intent_blocked)
-        self.assertEqual(self.app._staged_mods, [("action", "", "EDITED", "")])
         self.capture("AFTER")
         self.assertTrue(self.app._history_refresh_pending)
 
@@ -184,14 +182,16 @@ class HistoryClearUITests(IsolatedAppTestCase):
             app.set_intercept_state(True)
             app._on_intercept_display("", entry_id, "intent-hold")
             entry = app._current_intercepted_entry
-            app._stage_current_mod("action", "", "EDITED")
-            self.assertTrue(app._staged_mods)
+            app._enter_edit_mode()
+            editor = app.query_one("#edit_form").area
+            editor.load(editor.text.replace('"ORIGINAL"', '"EDITED"'))
             app.action_clear_history()
             app.action_toggle_theme()
             await pilot.pause()
             self.assertIs(app._current_intercepted_entry, entry)
             self.assertEqual(app._current_decision_id, "intent-hold")
-            self.assertEqual(app._staged_mods, [("action", "", "EDITED", "")])
+            self.assertTrue(app._edit_mode)
+            self.assertEqual(app._collect_edit_mods(), [("action", "", "EDITED", "")])
             self.assertIn("ORIGINAL", "\n".join(line.text for line in app.query_one("#intercept_output", RichLog).lines))
 
     async def test_failed_clear_keeps_table_and_successful_clear_rejects_stale_appends(self):

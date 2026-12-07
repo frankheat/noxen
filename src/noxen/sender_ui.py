@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from rich.text import Text
 from textual import work
-from textual.containers import Horizontal, HorizontalScroll, Vertical
+from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, OptionList, RichLog, Rule, Select
 from textual.widgets.option_list import Option
@@ -20,6 +20,7 @@ from noxen.sender_service import endpoint_for_app, sender_io
 from noxen.textual_compat import SELECT_EMPTY, is_select_empty, refresh_select_options
 from noxen import sender_json
 from noxen.sender_json_editor import JsonRequestEditor
+from noxen.wrapping_row import WrappingRow
 
 
 AUTOSAVE_DELAY = 0.8
@@ -115,7 +116,6 @@ class SenderDraftsModal(ModalScreen):
     #sender_drafts_dialog { width: 90%; height: 80%; max-width: 100; padding: 1;
         background: $surface; border: solid $foreground-muted; }
     #sender_drafts_list { height: auto; max-height: 8; }
-    #sender_drafts_buttons { height: 3; }
     #sender_drafts_buttons Button { margin-right: 1; }
     """
 
@@ -129,7 +129,7 @@ class SenderDraftsModal(ModalScreen):
             yield OptionList(*(Option(Text(f"{name} · revision {revision}"))
                                for _, revision, name, _ in self.drafts), id="sender_drafts_list")
             yield JsonRequestEditor(id="sender_draft_preview", root="draft", show_status=False)
-            with Horizontal(id="sender_drafts_buttons"):
+            with WrappingRow(id="sender_drafts_buttons"):
                 yield Button("Open copy", id="sender_draft_copy")
                 yield Button("Discard", id="sender_draft_discard")
                 yield Button("Close", id="sender_draft_close")
@@ -162,9 +162,14 @@ class SenderResultLog(RichLog):
             self.call_after_refresh(self.screen.query_one(SenderPane).render_run_result)
 
 
-class SenderPane(Vertical):
+class SenderPane(VerticalScroll, can_focus=False):
+    MIN_SPLIT_WIDTH = 76
+    PREFERRED_SPLIT_WIDTH = 100
+    MIN_REQUEST_WIDTH = 24
+    MIN_RESULT_WIDTH = 49  # Includes the margins of the two panels.
+
     DEFAULT_CSS = """
-    SenderPane { height: 1fr; }
+    SenderPane { height: 1fr; overflow-x: hidden; }
     SenderPane .sender_controls { height: 3; margin: 0 1; }
     SenderPane .sender_targets { width: 1fr; height: 3; }
     SenderPane .sender_connection_actions { width: auto; height: 3; }
@@ -176,23 +181,26 @@ class SenderPane(Vertical):
     SenderPane #sender_device { width: 1fr; min-width: 12; margin-right: 1; }
     SenderPane #sender_app { width: 2fr; min-width: 16; margin-right: 1; }
     SenderPane #sender_state { height: auto; margin: 0 1 1 1; }
+    SenderPane.short #sender_state { margin-bottom: 0; }
     SenderPane #sender_tabs { height: auto; max-height: 4; margin: 0 1; scrollbar-size-horizontal: 1; }
     SenderPane #sender_new { height: 3; min-width: 5; border: none; }
     SenderPane #sender_tabs .request_tab.-selected { border: round $accent; color: $accent; }
     SenderPane .side_header Button.-selected { border: round $accent; color: $accent; }
-    SenderPane #sender_split { height: 1fr; }
+    SenderPane #sender_split { height: 1fr; min-height: 9; }
     SenderPane #sender_request_status { width: 1fr; height: auto; min-height: 1; margin: 0 1; color: $foreground-muted; }
     SenderPane #sender_request_status.error { color: $error; }
     SenderPane .sender_side { width: 1fr; height: 1fr; margin: 0 1; }
-    SenderPane #sender_result_side { border-left: solid $foreground-muted; padding-left: 1; }
-    SenderPane.stacked #sender_result_side { border-left: none; padding-left: 0; }
+    SenderPane #sender_result_side { min-width: 45; border-left: solid $foreground-muted; padding-left: 1; }
+    SenderPane.stacked #sender_result_side { min-width: 0; border-left: none; padding-left: 0; }
     SenderPane .side_header { height: 3; }
     SenderPane .side_header > Label { width: 1fr; height: 3; margin-left: 1; content-align: left middle; text-style: bold; }
+    SenderPane #sender_result_title { text-wrap: nowrap; text-overflow: ellipsis; }
+    SenderPane.short #sender_result_side .side_header Button { margin-right: 0; }
     SenderPane RichLog { height: 1fr; border: none; background: $background; }
     /* Results wrap after layout. The previous layout can briefly be wider than the pane. */
     SenderPane #sender_run_detail { overflow-x: hidden; }
     SenderPane .section_separator { height: 1; margin: 0; }
-    SenderPane.stacked #sender_split { layout: vertical; }
+    SenderPane.stacked #sender_split { layout: vertical; min-height: 20; }
     """
 
     def __init__(self, **kwargs):
@@ -223,6 +231,7 @@ class SenderPane(Vertical):
         self._result_view = "summary"
         self._suggest_on_load = None  # A new request: list the operations once its text is shown.
         self._rows_loaded = False     # The tabs reflect the saved requests at least once.
+        self._request_width = None
 
     @property
     def service(self):
@@ -263,8 +272,21 @@ class SenderPane(Vertical):
         yield Rule(classes="section_separator")
 
     def on_resize(self):
-        self.set_class(self.size.width < 100, "stacked")
-        self.set_class(self.size.width < 72, "narrow-controls")
+        width, height = self.size
+        # Side-by-side leaves more vertical space on short terminals.
+        short = height < 25
+        stacked = width < self.MIN_SPLIT_WIDTH or (width < self.PREFERRED_SPLIT_WIDTH and not short)
+        changed = stacked != self.has_class("stacked")
+        self.set_class(stacked, "stacked")
+        self.set_class(short, "short")
+        self.set_class(width < 72, "narrow-controls")
+        side = self.query_one("#sender_request_side")
+        if stacked or self._request_width is None:
+            side.styles.width = None
+        else:
+            side.styles.width = max(self.MIN_REQUEST_WIDTH, min(width - self.MIN_RESULT_WIDTH, self._request_width))
+        if changed and self.is_attached and self.app.is_running:
+            self.refresh_bindings()
 
     def on_mount(self):
         self.editor.area.read_only = True
@@ -674,16 +696,19 @@ class SenderPane(Vertical):
             button = self.query_one(f"#sender_result_{view}", OperationButton)
             button.set_state(disabled=disabled)
             button.set_class(self._result_view == view, "-selected")
+        title_label = self.query_one("#sender_result_title", Label)
+        title_width = title_label.content_size.width
         shown = (target, run and (run["state"], run.get("receivedAt"), run.get("cancellationRequested")),
-                 same_request, self._result_view, width, position, count)
+                 same_request, self._result_view, width, title_width, position, count)
         if shown == self._result_shown:
             return  # An automatic save alone leaves the scroll position intact.
         self._result_shown = shown
         if run is None:
             title = "Result"
         else:
-            title = f"Result · run {position} of {count}" if width >= 53 else f"{position}/{count}"
-        self.query_one("#sender_result_title", Label).update(Text(title))
+            full_title = f"Result · run {position} of {count}"
+            title = full_title if len(full_title) <= title_width else f"{position}/{count}"
+        title_label.update(Text(title))
         result_log.clear()
         if row is not None and run is None:
             result_log.write(Text("Not sent yet.", style="dim"), width=width)
@@ -723,13 +748,18 @@ class SenderPane(Vertical):
             if not is_select_empty(event.value):
                 self.load_applications(event.value, self._application_generation)
 
+    @property
+    def can_adjust_detail(self):
+        return not self.has_class("stacked") and self.size.width >= self.MIN_SPLIT_WIDTH
+
     def adjust_detail(self, delta):
         """Alt+Left / Alt+Right move the divider between request and result."""
+        if not self.can_adjust_detail:
+            return
         left = self.query_one("#sender_request_side")
         total = self.query_one("#sender_split").size.width
-        if self.has_class("stacked") or total < 60:
-            return
-        left.styles.width = max(24, min(total - 28, left.size.width + delta * 4))
+        self._request_width = max(self.MIN_REQUEST_WIDTH, min(total - self.MIN_RESULT_WIDTH, left.size.width + delta * 4))
+        left.styles.width = self._request_width
 
     @work(group="sender_apps")
     async def load_applications(self, device_id, generation):

@@ -11,16 +11,12 @@ from textual.widgets import Label, Switch
 
 from tests.ui_test_case import IsolatedAppTestCase
 
-from noxen.app import (
-    HomeLayout,
-    HomeLogo,
-    MIN_PANEL_HEIGHT,
-    NoxenApp,
-    clamp_height,
-    max_primary_panel_height,
-)
+from noxen.app import HomeLayout, HomeLogo, NoxenApp
 from noxen.logging_ui import log_debug, log_info
+from noxen.modals import FileBrowserModal
+from noxen.monitor_ui import RecordingDialog
 from noxen.sender_ui import SenderPane
+from noxen.shortcut_footer import ShortcutFooter
 
 
 def css_property(selector: str, property_name: str) -> str:
@@ -54,15 +50,6 @@ class AppLayoutTests(unittest.TestCase):
         self.assertEqual(HomeLogo.fit(87, 15, stacked=False)[0], 2)
         self.assertEqual(HomeLogo.fit(87, 12, stacked=False), (1, 0))
 
-    def test_clamp_height_applies_minimum_and_optional_maximum(self):
-        self.assertEqual(clamp_height(1, minimum=3), 3)
-        self.assertEqual(clamp_height(5, minimum=3), 5)
-        self.assertEqual(clamp_height(30, minimum=3, maximum=20), 20)
-
-    def test_max_primary_panel_height_preserves_secondary_minimum(self):
-        self.assertEqual(max_primary_panel_height(10, 8, secondary_minimum=3), 15)
-        self.assertEqual(max_primary_panel_height(1, 1, secondary_minimum=3), MIN_PANEL_HEIGHT)
-
     def test_log_verbose_keeps_hidden_debug_entries_available(self):
         fake = _FakeLogApp()
 
@@ -79,6 +66,103 @@ class AppLayoutTests(unittest.TestCase):
             log_debug("Hidden detail", "agent"),
             log_info("Visible event", "frida"),
         ])
+
+
+class NarrowLayoutTests(IsolatedAppTestCase):
+    async def test_long_confirmation_scrolls_without_moving_its_buttons(self):
+        path = str(self.settings_path.parent / "confirm.noxen")
+        app = NoxenApp(SimpleNamespace(project=None, new_project=path, skip_device_scan=True))
+        message = "\n".join(f"Detail {i}: This value was not fully captured." for i in range(25))
+        results = []
+        async with app.run_test(size=(80, 35)) as pilot:
+            dialog = RecordingDialog(message, "Send without them")
+            await app.push_screen(dialog, results.append)
+            body = dialog.query_one(".confirmation_body")
+            for width, height in ((60, 24), (48, 16)):
+                await pilot.resize_terminal(width, height)
+                await pilot.pause()
+                body.focus()
+                await pilot.press("end")
+                self.assertGreater(body.scroll_y, 0)
+                for suffix in ("cancel", "confirm"):
+                    button = dialog.query_one(f"#recording_{suffix}")
+                    self.assertIn(button.region, dialog.find_widget(button).clip)
+            self.assertTrue(await pilot.click("#recording_confirm"))
+            self.assertEqual(results, [True])
+
+            dialog = RecordingDialog("Discard this recovered draft?", "Discard")
+            await app.push_screen(dialog)
+            await pilot.pause()
+            self.assertLessEqual(dialog.query_one("#recording_dialog").size.height, 8)
+            self.assertEqual(dialog.query_one(".confirmation_body").max_scroll_y, 0)
+            self.assertTrue(await pilot.click("#recording_cancel"))
+
+            dialog = FileBrowserModal("Select custom hooks file")
+            await app.push_screen(dialog)
+            await pilot.pause()
+            for selector in ("#fbm_dialog", "#fbm_cancel", "#fbm_ok"):
+                widget = dialog.query_one(selector)
+                self.assertIn(widget.region, dialog.find_widget(widget).clip)
+            self.assertTrue(await pilot.click("#fbm_cancel"))
+
+    async def test_controls_and_status_fit_when_terminal_is_resized(self):
+        project = str(self.settings_path.parent / "narrow.noxen")
+        app = NoxenApp(SimpleNamespace(project=None, new_project=project, skip_device_scan=True))
+        capture_id = app._on_history_intent({
+            "className": "Example", "methodName": "getIntent", "infoIntent": {"action": "EXAMPLE"},
+        }, 0)
+        app._history_filter_manager.add("focus", ["action=EXAMPLE"])
+
+        def assert_fits(widget):
+            geometry = app.screen.find_widget(widget)
+            self.assertIn(geometry.region, geometry.clip, widget.id or str(widget))
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            tabs = app.query_one("#main_tabs")
+            for width in (80, 60):
+                with self.subTest(width=width):
+                    await pilot.resize_terminal(width, 24)
+                    tabs.active = "tab_intercept"
+                    await pilot.pause()
+                    app.set_intercept_state(True)
+                    app._on_intercept_display("", capture_id, "held")
+                    app._enter_edit_mode()
+                    app._show_edit_state("Invalid value in the edited request. " * 15)
+                    await pilot.pause()
+                    for button in app.query("#intercept_header Button"):
+                        if button.display:
+                            assert_fits(button)
+                    status = app.query_one(".json_status_scroll")
+                    self.assertGreater(status.size.height, 1)
+                    self.assertGreater(status.max_scroll_y, 0)
+                    self.assertGreater(app.query_one("#edit_form JsonArea").content_size.height, 3)
+                    app._exit_edit_mode()
+
+                    tabs.active = "tab_history"
+                    await pilot.pause()
+                    footer = app.query_one(ShortcutFooter)
+                    self.assertGreater(footer.size.height, 1)
+                    for key in footer.query("FooterKey"):
+                        assert_fits(key)
+                    self.assertTrue(any(key.description == "JSON / Details" for key in footer.query("FooterKey")))
+
+            await pilot.click("#btn_history_filters")
+            await pilot.pause()
+            copy = app.screen.query_one("#hfm_btn_copy")
+            assert_fits(copy)
+            field = app.screen.query_one("#hfm_pv_1")
+            field.focus()
+            await pilot.pause()
+            assert_fits(field)
+            self.assertGreaterEqual(field.content_size.width, len(field.placeholder))
+
+            await app.pop_screen()
+            for tab, selector in (("tab_monitor", "#monitor_events_empty"), ("tab_mcp", "#mcp_help")):
+                await pilot.resize_terminal(120, 35)
+                self.assertTrue(await pilot.click(tabs.get_tab(tab)))
+                await pilot.resize_terminal(60, 24)
+                await pilot.pause()
+                assert_fits(app.query_one(selector))
 
 
 class HomeZoomTests(IsolatedAppTestCase):
