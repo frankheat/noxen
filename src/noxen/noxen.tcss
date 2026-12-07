@@ -214,6 +214,9 @@ TabPane {
     height: 1fr;
     margin: 1 1;
 }
+#history_table {
+    margin-bottom: 0;
+}
 #history_detail {
     background: $surface;
 }

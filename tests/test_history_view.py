@@ -3,7 +3,7 @@ import copy
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from textual.widgets import Input, RichLog
+from textual.widgets import Input, RichLog, Rule
 
 from noxen.app import NoxenApp
 from noxen.frida_session import ModificationResume
@@ -227,6 +227,8 @@ class HistoryViewTests(IsolatedAppTestCase):
         app = self.make_app(60)
         async with app.run_test(size=(120, 45)) as pilot:
             table = await self.open_history(app, pilot)
+            detail = app.query_one('#history_detail', RichLog)
+            _, divider, _ = app.query_one('#tab_history').query(Rule)
             table.move_cursor(row=30)
             await pilot.pause()
             selected = table.selected_id
@@ -238,6 +240,9 @@ class HistoryViewTests(IsolatedAppTestCase):
                 await pilot.pause()
                 self.assertEqual(table.selected_id, selected)
                 self.assert_detail(app, table)
+                self.assertEqual(divider.region.y, table.region.bottom)
+                self.assertEqual(detail.content_region.y, divider.region.bottom + 1)
+                self.assertTrue(detail.lines[0].text.startswith(f'#{selected} '))
                 await pilot.click('#history_table', offset=(3, 3))
                 self.assert_detail(app, table)
                 selected = table.selected_id

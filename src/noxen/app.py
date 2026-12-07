@@ -2984,6 +2984,8 @@ class NoxenApp(App):
                 snapshot = (rendered_entry, view)
                 rendered = self._entry_renderable(rendered_entry, show_stack=self._history_show_stack,
                                                    stack_depth=self._history_stack_depth)
+                if rendered.plain.startswith("\n"):
+                    rendered = rendered[1:]
                 detail.set_detail(rendered, wrap_json=self._detail_json)
             else:
                 detail.clear()
