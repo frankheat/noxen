@@ -312,7 +312,7 @@ def render_sender_detail(record, current_revision=None, *, view="summary", reque
     if "sender" not in record:
         return Group(*described, *arguments)
     identity = record["sender"]
-    rows = [("Run", f"#{record['id']}")] if "id" in record else []
+    rows = [("Run ID", f"#{record['id']}")] if view == "details" and "id" in record else []
     operation = request["operation"]
     state, fields, body = summarize_result(operation, record)
     rows.extend([("Operation", operation), ("State", Text(state, style="bold"))])

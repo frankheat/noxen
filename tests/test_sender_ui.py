@@ -451,12 +451,13 @@ class SenderUITests(IsolatedAppTestCase):
             log = pane.query_one("#sender_run_detail")
             rendered = lambda: "\n".join(line.text for line in log.lines)  # noqa: E731
             await settle(pilot, lambda: "Partial result" in rendered())
-            self.assertIn(f"#{run_id}", rendered())
+            self.assertNotIn(f"#{run_id}", rendered())
             self.assertIn("Release notes", rendered())
             self.assertIn("Cells not captured", rendered())
             self.assertTrue(await pilot.click("#sender_result_raw"))
             await settle(pilot, lambda: "[RAW RESULT]" in rendered())
             self.assertIn("[RAW RESULT]", rendered())
+            self.assertNotIn(f"#{run_id}", rendered())
             self.assertIn("truncated", rendered())
             width_before_resize = log.content_size.width
             horizontal_visibility = []
@@ -471,12 +472,14 @@ class SenderUITests(IsolatedAppTestCase):
             self.assertTrue(await pilot.click("#sender_result_details"))
             await settle(pilot, lambda: "[TIMING]" in rendered())
             self.assertIn("[SENDER]", rendered())
+            self.assertRegex(rendered(), rf"Run ID +: #{run_id}\b")
             self.assertNotIn("[RAW RESULT]", rendered())
             self.assertTrue(await pilot.click("#sender_result_details"))
             await settle(pilot, lambda: "Release notes" in rendered())
             await pilot.resize_terminal(60, 40)
             await settle(pilot, lambda: "Release notes" in rendered())
             self.assertIn("Release notes", rendered())
+            self.assertNotIn(f"#{run_id}", rendered())
             self.assertLessEqual(pane.query_one("#sender_result_details").region.right, pane.region.right)
 
     async def test_invalid_drafts_survive_autosave_quit_and_reopen_without_becoming_sendable(self):
