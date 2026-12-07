@@ -108,3 +108,15 @@ class SenderResultTests(unittest.TestCase):
         details = render("update", {"kind": "int", "value": 2}, revision=2, view="details")
         for text in ("[TIMING]", "[SENDER]", "[REQUEST]", "request has changed"):
             self.assertIn(text, details)
+
+    def test_details_show_host_and_device_times_in_the_same_utc_format(self):
+        for created in ("1970-01-01T00:00:00.991836+00:00", "1970-01-01T01:00:00.991836+01:00",
+                        "1970-01-01T00:00:00.991836Z"):
+            with self.subTest(created=created):
+                details = render("query", view="details", createdAt=created, startedAt=153, finishedAt=155,
+                                 durationMs=2)
+                self.assertIn("Created (host)    : 1970-01-01 00:00:00.991 UTC", details)
+                self.assertIn("Started (device)  : 1970-01-01 00:00:00.153 UTC", details)
+                self.assertIn("Finished (device) : 1970-01-01 00:00:00.155 UTC", details)
+                self.assertIn("Duration (ms)     : 2", details)
+        self.assertIn("Created (host)    : host time", render("query", view="details"))

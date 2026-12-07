@@ -3,6 +3,7 @@
 import copy
 import json
 import math
+from datetime import datetime, timezone
 
 from noxen.intent_mods import normalize_component
 from noxen.rendering import INTENT_FLAGS
@@ -288,6 +289,18 @@ def render_sender_detail(record, current_revision=None, *, view="summary", reque
 
     field_indent = 2
 
+    def host_time(value):
+        if not isinstance(value, str):
+            return value
+        try:
+            iso = value[:-1] + "+00:00" if value.endswith("Z") else value
+            instant = datetime.fromisoformat(iso)
+            if instant.tzinfo is not None:
+                return format_capture_time(instant.astimezone(timezone.utc), precise=True)
+        except (ValueError, OverflowError):
+            pass
+        return value
+
     def device_time(value):
         instant = capture_datetime(value)
         return format_capture_time(instant, precise=True) if instant is not None else None
@@ -342,8 +355,12 @@ def render_sender_detail(record, current_revision=None, *, view="summary", reque
                 json.dumps(record["result"], indent=INDENT, ensure_ascii=False),
             )])
         return Group(*outcome)
-    outcome.append(section("TIMING", [("Created (host)", record["createdAt"]), ("Started (device)", device_time(record.get("startedAt"))),
-                                       ("Finished (device)", device_time(record.get("finishedAt"))), ("Duration (ms)", record.get("durationMs"))]))
+    outcome.append(section("TIMING", [
+        ("Created (host)", host_time(record.get("createdAt"))),
+        ("Started (device)", device_time(record.get("startedAt"))),
+        ("Finished (device)", device_time(record.get("finishedAt"))),
+        ("Duration (ms)", record.get("durationMs")),
+    ]))
     sender = [section("SENDER", [("Package", identity["package"]), ("UID", identity["uid"]),
                                  ("PID", identity["pid"]), ("Device", record["device"]),
                                  ("Target SDK", identity.get("targetSdk")), ("System app", identity.get("systemApp")),
