@@ -604,8 +604,8 @@ class SenderUITests(IsolatedAppTestCase):
                     "operation": "sendBroadcast",
                     "intent": {"action": "one\ntwo\u0000three", "data": None, "mimeType": ""}})
                 app.query_one("#main_tabs", TabbedContent).active = "tab_sender"
-                await pilot.pause(0.6)
                 pane = app.query_one(SenderPane)
+                await settle(pilot, lambda: pane.editor_matches_selection() and pane._selected_id == saved["id"])
                 area = pane.editor.area
                 # Control characters are written as escapes; null and "" stay distinct from a missing field.
                 self.assertIn('"action": "one\\ntwo\\u0000three"', area.text)
@@ -613,13 +613,17 @@ class SenderUITests(IsolatedAppTestCase):
                 self.assertIn('"mimeType": ""', area.text)
                 self.assertNotIn("package", area.text)
                 area.focus()
+                edited = area.text.replace('"mimeType": ""', '"mimeType": "", "package": null')
+                status = pane.query_one("#sender_request_status")
+                error = "Could not save draft: disk full"
                 with patch.object(app.db, "save_sender_request", side_effect=sqlite3.OperationalError("disk full")):
-                    # Edited while saving fails, so the automatic save cannot get in first.
-                    area.load(area.text.replace('"mimeType": ""', '"mimeType": "", "package": null'))
-                    await pilot.pause(1.2)
+                    area.load(edited)
+                    await settle(pilot, lambda: error in str(status.content))
+                    self.assertIn(error, str(status.content))
                     self.assertTrue(pane.editor_dirty())
-                    self.assertIn("Could not save draft: disk full", str(pane.query_one("#sender_request_status").content))
-                await pilot.pause(2.2)  # Saved on its own once it can be.
+                    self.assertEqual(area.text, edited)
+                    self.assertEqual(app.db.sender_request(saved["id"]), saved)
+                await settle(pilot, lambda: pane.editor_matches_selection() and not pane.editor_dirty())
                 self.assertFalse(pane.editor_dirty())
                 self.assertEqual(app.db.sender_request(saved["id"])["request"]["intent"], {
                     "action": "one\ntwo\u0000three", "data": None, "mimeType": "", "package": None})
