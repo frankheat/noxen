@@ -802,6 +802,47 @@ class SenderUITests(IsolatedAppTestCase):
                     await pilot.pause()
                     self.assertTrue(is_select_empty(select.value))  # Several new devices: the user chooses.
 
+    async def test_opening_app_menu_refreshes_running_apps_with_mouse_and_keyboard(self):
+        app = NoxenApp(SimpleNamespace(project=None, new_project=str(self.settings_path.parent / "sender-apps"),
+                                       skip_device_scan=True))
+        first = SimpleNamespace(name="First", identifier="dev.example.first", pid=123)
+        second = SimpleNamespace(name="Second", identifier="dev.example.second", pid=456)
+        stopped = SimpleNamespace(name="Stopped", identifier="dev.example.stopped", pid=0)
+        running = [first, stopped]
+
+        class Devices(list):
+            def get_device(self, device_id, timeout):
+                return SimpleNamespace(enumerate_applications=lambda: list(running))
+
+        async with app.run_test(size=(120, 35)) as pilot:
+            app.query_one("#main_tabs", TabbedContent).active = "tab_sender"
+            await pilot.pause()
+            pane = app.query_one(SenderPane)
+            select = pane.query_one("#sender_app", Select)
+            app._home_devices = Devices([SimpleNamespace(name="Emulator", id="emulator-5554")])
+            pane.refresh_sender()
+            await settle(pilot, lambda: pane.applications.keys() == {"dev.example.first:123"})
+            self.assertEqual(pane.applications.keys(), {"dev.example.first:123"})
+            select.value = "dev.example.first:123"
+
+            running.append(second)
+            self.assertTrue(await pilot.click("#sender_app SelectCurrent"))
+            await settle(pilot, lambda: "dev.example.second:456" in pane.applications)
+            self.assertIn("dev.example.second:456", pane.applications)
+            self.assertTrue(select.expanded)
+            self.assertEqual(select.value, "dev.example.first:123")
+            await pilot.press("escape")
+
+            running[0] = SimpleNamespace(name="First", identifier=first.identifier, pid=789)
+            select.focus()
+            await pilot.press("enter")
+            await settle(pilot, lambda: "dev.example.first:789" in pane.applications)
+            self.assertEqual(pane.applications.keys(), {"dev.example.first:789", "dev.example.second:456"})
+            self.assertTrue(select.expanded)
+            self.assertTrue(is_select_empty(select.value))
+            await pilot.press("end", "enter")
+            self.assertEqual(select.value, "dev.example.second:456")
+
     async def test_tab_menu_closes_other_tabs_and_tabs_to_one_side(self):
         with tempfile.TemporaryDirectory() as directory:
             app = NoxenApp(SimpleNamespace(project=None, new_project=directory + "/sender", skip_device_scan=True))

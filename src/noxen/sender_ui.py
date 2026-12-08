@@ -290,6 +290,7 @@ class SenderPane(VerticalScroll, can_focus=False):
 
     def on_mount(self):
         self.editor.area.read_only = True
+        self.watch(self.query_one("#sender_app", Select), "expanded", self._on_application_menu, init=False)
         self.set_interval(0.3, self.refresh_sender)
         self.refresh_sender()
 
@@ -742,11 +743,18 @@ class SenderPane(VerticalScroll, can_focus=False):
     def on_select_changed(self, event):
         event.stop()
         if event.select.id == "sender_device":
-            self._application_generation += 1
             self.applications = {}
             refresh_select_options(self.query_one("#sender_app", Select), [])
-            if not is_select_empty(event.value):
-                self.load_applications(event.value, self._application_generation)
+            self._refresh_applications(event.value)
+
+    def _on_application_menu(self, expanded):
+        if expanded and self._ui_ready():
+            self._refresh_applications(self.query_one("#sender_device", Select).value)
+
+    def _refresh_applications(self, device_id):
+        self._application_generation += 1
+        if not is_select_empty(device_id):
+            self.load_applications(device_id, self._application_generation)
 
     @property
     def can_adjust_detail(self):
@@ -991,10 +999,7 @@ class SenderPane(VerticalScroll, can_focus=False):
                     raise ValueError("Choose a running app; open it on the device and Refresh if needed")
                 self.connect_sender(device, application.identifier, application.pid, self.service.token)
             elif button == "sender_refresh":
-                device = self.query_one("#sender_device", Select).value
-                if not is_select_empty(device):
-                    self._application_generation += 1
-                    self.load_applications(device, self._application_generation)
+                self._refresh_applications(self.query_one("#sender_device", Select).value)
             elif button == "sender_disconnect":
                 await self.service.disconnect(self.service.token)
             elif button == "sender_new":
